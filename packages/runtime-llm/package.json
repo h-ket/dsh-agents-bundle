@@ -1,0 +1,39 @@
+{
+  "name": "dsh-runtime-llm",
+  "version": "0.1.0",
+  "description": "Bridge from DSH Agent runtimes to the DSH LLM provider seam.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test --test-isolation=none test/adapter.test.mjs test/llm-runtime.test.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "license": "MIT",
+  "engines": {
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0",
+    "node": ">=24.0.0"
+  },
+  "dependencies": {
+    "dsh-agent-runtime": "workspace:*"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
+    "@deepseek-ai/cordis": "~4.2.0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
+    "@deepseek-ai/cordis": "~4.2.0"
+  }
+}

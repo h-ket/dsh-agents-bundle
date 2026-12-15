@@ -1,0 +1,69 @@
+import { spawnSync } from 'node:child_process'
+import { existsSync, readdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc')
+const buildOrder = ['runtime', 'runtime-acp', 'runtime-llm', 'agent-deveco', 'pack-harmonyos']
+const testOnly = ['agents-bundle', 'agent-mode']
+const command = process.argv[2] ?? 'verify'
+
+function run(args, cwd) {
+  const result = spawnSync(process.execPath, args, {
+    cwd,
+    stdio: 'inherit',
+    windowsHide: true,
+  })
+  if (result.error) throw result.error
+  if (result.status !== 0) process.exit(result.status ?? 1)
+}
+
+function build() {
+  for (const packageName of buildOrder) {
+    const cwd = join(root, 'packages', packageName)
+    console.log(`\n[build] ${packageName}`)
+    run([tsc, '-p', 'tsconfig.json'], cwd)
+  }
+}
+
+function typecheck() {
+  for (const packageName of buildOrder) {
+    const cwd = join(root, 'packages', packageName)
+    console.log(`\n[typecheck] ${packageName}`)
+    run([tsc, '-p', 'tsconfig.json', '--noEmit'], cwd)
+  }
+}
+
+function test() {
+  for (const packageName of [...buildOrder, ...testOnly]) {
+    const cwd = join(root, 'packages', packageName)
+    const testDir = join(cwd, 'test')
+    if (!existsSync(testDir)) continue
+    const files = readdirSync(testDir)
+      .filter((file) => file.endsWith('.test.mjs'))
+      .map((file) => join('test', file))
+    if (files.length === 0) continue
+    console.log(`\n[test] ${packageName}`)
+    run(['--test', '--test-isolation=none', ...files], cwd)
+  }
+}
+
+switch (command) {
+  case 'build':
+    build()
+    break
+  case 'typecheck':
+    typecheck()
+    break
+  case 'test':
+    test()
+    break
+  case 'verify':
+    build()
+    test()
+    break
+  default:
+    console.error(`unknown command: ${command}`)
+    process.exit(2)
+}

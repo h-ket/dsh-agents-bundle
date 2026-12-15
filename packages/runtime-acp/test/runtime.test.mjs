@@ -1,0 +1,303 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { agent, methods } from '@agentclientprotocol/sdk'
+import { AcpAgentRuntime, InProcessAcpTransport } from '../dist/index.js'
+
+const cwd = process.cwd()
+
+function createFakeAgent() {
+  const state = {
+    mode: 'build',
+    model: 'model-a',
+    effort: 'medium',
+    cancelled: false,
+    permissionOutcome: undefined,
+    releaseWait: undefined,
+  }
+  const configOptions = [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: state.model,
+      options: [
+        { value: 'model-a', name: 'Model A' },
+        { value: 'model-b', name: 'Model B' },
+      ],
+    },
+    {
+      id: 'mode',
+      name: 'Session Mode',
+      category: 'mode',
+      type: 'select',
+      currentValue: state.mode,
+      options: [
+        { value: 'build', name: 'Build' },
+        { value: 'plan', name: 'Plan' },
+      ],
+    },
+    {
+      id: 'effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: state.effort,
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+      _meta: { defaultEffort: 'medium' },
+    },
+  ]
+  const syncOptions = () => {
+    for (const option of configOptions) {
+      if (option.id === 'model') option.currentValue = state.model
+      if (option.id === 'mode') option.currentValue = state.mode
+      if (option.id === 'effort') option.currentValue = state.effort
+    }
+    return configOptions
+  }
+
+  const app = agent({ name: 'fake-acp-agent' })
+    .onRequest(methods.agent.initialize, () => ({
+      protocolVersion: 1,
+      agentCapabilities: { loadSession: false },
+      agentInfo: { name: 'Fake ACP Agent', version: '0.1.0' },
+      authMethods: [],
+    }))
+    .onRequest(methods.agent.session.new, () => ({
+      sessionId: 'fake-session-1',
+      modes: {
+        currentModeId: state.mode,
+        availableModes: [
+          { id: 'build', name: 'Build', description: 'Build and verify' },
+          { id: 'plan', name: 'Plan', description: 'Plan without edits' },
+        ],
+      },
+      configOptions: syncOptions(),
+    }))
+    .onRequest(methods.agent.session.setMode, (context) => {
+      state.mode = context.params.modeId
+      syncOptions()
+      return {}
+    })
+    .onRequest(methods.agent.session.setConfigOption, (context) => {
+      if (context.params.configId === 'model') state.model = context.params.value
+      if (context.params.configId === 'mode') state.mode = context.params.value
+      if (context.params.configId === 'effort') state.effort = context.params.value
+      return { configOptions: syncOptions() }
+    })
+    .onRequest(methods.agent.session.prompt, async (context) => {
+      const { sessionId, prompt } = context.params
+      const text = prompt
+        .filter((block) => block.type === 'text')
+        .map((block) => block.text)
+        .join('')
+
+      if (text.includes('wait')) {
+        await new Promise((resolve) => {
+          state.releaseWait = resolve
+        })
+        return { stopReason: 'cancelled' }
+      }
+
+      if (text.includes('permission')) {
+        await context.client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'before permission' },
+          },
+        })
+        state.permissionOutcome = await context.client.request(
+          methods.client.session.requestPermission,
+          {
+            sessionId,
+            toolCall: { toolCallId: 'tool-1', title: 'Write a file', status: 'pending' },
+            options: [
+              { optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
+              { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+            ],
+          },
+        ).then((response) => response.outcome)
+        await context.client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: ' after permission' },
+          },
+        })
+      } else {
+        await context.client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_thought_chunk',
+            content: { type: 'text', text: 'thinking' },
+          },
+        })
+        await context.client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'hello from fake ACP' },
+          },
+        })
+        await context.client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'tool-2',
+            title: 'Inspect project',
+            kind: 'read',
+            status: 'pending',
+          },
+        })
+        await context.client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'current_mode_update',
+            currentModeId: 'plan',
+          },
+        })
+        state.mode = 'plan'
+        syncOptions()
+      }
+      return { stopReason: 'end_turn' }
+    })
+    .onNotification(methods.agent.session.cancel, () => {
+      state.cancelled = true
+      state.releaseWait?.()
+    })
+
+  return { app, state }
+}
+
+test('creates an ACP session and translates prompt updates', async () => {
+  const fake = createFakeAgent()
+  const runtime = new AcpAgentRuntime({
+    id: 'fake-acp',
+    displayName: 'Fake ACP',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+
+  assert.equal(runtime.descriptor.protocol, 'acp')
+  assert.ok(runtime.descriptor.capabilities.includes('modelCatalog'))
+  const session = await runtime.createSession({ cwd, mode: 'build' })
+  assert.equal(session.id, 'fake-session-1')
+  assert.equal(session.mode, 'build')
+  assert.equal(session.reasoningEffort, 'medium')
+  assert.deepEqual(runtime.descriptor.modes?.map((mode) => mode.id), ['build', 'plan'])
+  assert.deepEqual(runtime.descriptor.models?.map((model) => model.id), ['model-a', 'model-b'])
+  assert.deepEqual(runtime.descriptor.models?.[0]?.reasoning, {
+    efforts: [
+      { id: 'low', name: 'Low' },
+      { id: 'medium', name: 'Medium' },
+      { id: 'high', name: 'High' },
+    ],
+    defaultEffort: 'medium',
+  })
+
+  const events = []
+  for await (const event of runtime.prompt(session.id, { text: 'hello' })) {
+    events.push(event)
+  }
+  assert.deepEqual(
+    events.map((event) => event.type),
+    [
+      'turn/start',
+      'thought/delta',
+      'text/delta',
+      'tool/start',
+      'mode/changed',
+      'turn/end',
+    ],
+  )
+  assert.equal(events.find((event) => event.type === 'text/delta')?.text, 'hello from fake ACP')
+  assert.equal(events.find((event) => event.type === 'tool/start')?.callId, 'tool-2')
+  assert.equal(events.at(-1)?.stopReason, 'end_turn')
+  assert.equal(fake.state.mode, 'plan')
+})
+
+test('applies and switches ACP model configuration options', async () => {
+  const fake = createFakeAgent()
+  const runtime = new AcpAgentRuntime({
+    id: 'fake-acp',
+    displayName: 'Fake ACP',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+
+  const session = await runtime.createSession({
+    cwd,
+    mode: 'build',
+    model: 'model-b',
+    reasoningEffort: 'high',
+  })
+  assert.equal(session.model, 'model-b')
+  assert.equal(fake.state.model, 'model-b')
+  assert.equal(session.reasoningEffort, 'high')
+  assert.equal(fake.state.effort, 'high')
+  assert.deepEqual(runtime.descriptor.models?.map((model) => model.id), ['model-a', 'model-b'])
+
+  await runtime.selectModel(session.id, 'model-a', 'low')
+  assert.equal(fake.state.model, 'model-a')
+  assert.equal(fake.state.effort, 'low')
+})
+
+test('bridges ACP permission requests through respondPermission', async () => {
+  const fake = createFakeAgent()
+  const runtime = new AcpAgentRuntime({
+    id: 'fake-acp',
+    displayName: 'Fake ACP',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  const session = await runtime.createSession({ cwd })
+
+  const events = []
+  for await (const event of runtime.prompt(session.id, { text: 'ask permission' })) {
+    events.push(event)
+    if (event.type === 'permission/request') {
+      assert.equal(event.options[0]?.id, 'allow')
+      await runtime.respondPermission(session.id, event.requestId, 'allow')
+    }
+  }
+
+  assert.ok(events.some((event) => event.type === 'text/delta' && event.text === 'before permission'))
+  assert.ok(events.some((event) => event.type === 'text/delta' && event.text === ' after permission'))
+  assert.equal(fake.state.permissionOutcome?.outcome, 'selected')
+  assert.equal(fake.state.permissionOutcome?.optionId, 'allow')
+  assert.equal(events.at(-1)?.type, 'turn/end')
+})
+
+test('setMode and cancel reach the ACP agent', async () => {
+  const fake = createFakeAgent()
+  const runtime = new AcpAgentRuntime({
+    id: 'fake-acp',
+    displayName: 'Fake ACP',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  const session = await runtime.createSession({ cwd })
+
+  await runtime.setMode(session.id, 'plan')
+  assert.equal(fake.state.mode, 'plan')
+
+  const iterator = runtime
+    .prompt(session.id, { text: 'wait for cancellation' })
+    [Symbol.asyncIterator]()
+  const start = await iterator.next()
+  assert.equal(start.value.type, 'turn/start')
+
+  await runtime.cancel(session.id)
+  assert.equal(fake.state.cancelled, true)
+
+  const tail = []
+  for (let next = await iterator.next(); !next.done; next = await iterator.next()) {
+    tail.push(next.value)
+  }
+  assert.equal(tail.at(-1)?.type, 'turn/end')
+  assert.equal(tail.at(-1)?.stopReason, 'cancelled')
+
+  await runtime.dispose()
+  assert.equal((await runtime.health()).status, 'unavailable')
+})

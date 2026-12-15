@@ -1,0 +1,607 @@
+import { isAbsolute } from 'node:path'
+import {
+  PROTOCOL_VERSION,
+  client,
+  methods,
+  type ActiveSession,
+  type ClientApp,
+  type ClientConnection,
+  type InitializeResponse,
+  type SessionConfigOption,
+  type SessionConfigSelectOption,
+  type SessionUpdate,
+} from '@agentclientprotocol/sdk'
+import {
+  AgentRuntimeError,
+  type AgentRuntime,
+  type RuntimeCapability,
+  type RuntimeDescriptor,
+  type RuntimeEvent,
+  type RuntimeHealth,
+  type RuntimeModel,
+  type RuntimeMode,
+  type RuntimeReasoning,
+  type RuntimePermissionOption,
+  type RuntimePromptInput,
+  type RuntimePromptOptions,
+  type RuntimeSession,
+  type RuntimeSessionOptions,
+} from 'dsh-agent-runtime'
+import type { AcpTransport } from './transport.js'
+
+export interface AcpRuntimeOptions {
+  readonly id: string
+  readonly displayName: string
+  readonly transport: AcpTransport
+  readonly version?: string
+  readonly cwd?: string
+  readonly modes?: readonly RuntimeMode[]
+  readonly capabilities?: readonly RuntimeCapability[]
+  readonly clientInfo?: { readonly name: string; readonly version: string }
+  readonly metadata?: Readonly<Record<string, unknown>>
+}
+
+interface AcpSessionState {
+  readonly active: ActiveSession
+  session: RuntimeSession
+  configOptions: readonly SessionConfigOption[]
+  readonly queue: AsyncEventQueue<RuntimeEvent>
+  readonly pendingPermissions: Map<string, (optionId: string | undefined) => void>
+  busy: boolean
+  pump: Promise<void> | undefined
+}
+
+class AsyncEventQueue<T> implements AsyncIterable<T> {
+  private readonly items: T[] = []
+  private readonly waiters: Array<(result: IteratorResult<T>) => void> = []
+  private closed = false
+
+  push(item: T): void {
+    if (this.closed) return
+    const waiter = this.waiters.shift()
+    if (waiter) {
+      waiter({ value: item, done: false })
+    } else {
+      this.items.push(item)
+    }
+  }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    for (const waiter of this.waiters.splice(0)) {
+      waiter({ value: undefined, done: true })
+    }
+  }
+
+  next(): Promise<IteratorResult<T>> {
+    const item = this.items.shift()
+    if (item !== undefined) return Promise.resolve({ value: item, done: false })
+    if (this.closed) return Promise.resolve({ value: undefined, done: true })
+    return new Promise((resolve) => this.waiters.push(resolve))
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<T> {
+    return { next: () => this.next() }
+  }
+}
+
+const DEFAULT_CAPABILITIES: readonly RuntimeCapability[] = [
+  'session',
+  'modes',
+  'modelCatalog',
+  'approvalBridge',
+]
+
+type SelectConfigOption = Extract<SessionConfigOption, { type: 'select' }>
+
+function selectConfigOption(
+  configOptions: readonly SessionConfigOption[],
+  category: string,
+): SelectConfigOption | undefined {
+  return configOptions.find(
+    (option): option is SelectConfigOption => option.type === 'select' && option.category === category,
+  )
+}
+
+function flattenSelectOptions(option: SelectConfigOption): SessionConfigSelectOption[] {
+  return option.options.flatMap((entry) => 'group' in entry ? entry.options : [entry])
+}
+
+function modelsFromConfigOptions(
+  configOptions: readonly SessionConfigOption[],
+): RuntimeModel[] | undefined {
+  const option = selectConfigOption(configOptions, 'model')
+  if (option === undefined) return undefined
+  const reasoning = reasoningFromConfigOptions(configOptions)
+  return flattenSelectOptions(option).map((entry) => ({
+    id: entry.value,
+    name: entry.name,
+    ...(entry.description ? { description: entry.description } : {}),
+    ...(reasoning === undefined ? {} : { reasoning }),
+  }))
+}
+
+function reasoningFromConfigOptions(
+  configOptions: readonly SessionConfigOption[],
+): RuntimeReasoning | undefined {
+  const option = selectConfigOption(configOptions, 'thought_level')
+  if (option === undefined) return undefined
+  const efforts = flattenSelectOptions(option).map((entry) => ({
+    id: entry.value,
+    name: entry.name,
+    ...(entry.description ? { description: entry.description } : {}),
+  }))
+  if (efforts.length === 0) return undefined
+  const meta = (option as { _meta?: unknown })._meta
+  const defaultEffort = meta !== null && typeof meta === 'object'
+    && 'defaultEffort' in meta && typeof meta.defaultEffort === 'string'
+    ? meta.defaultEffort
+    : undefined
+  return {
+    efforts,
+    ...(defaultEffort === undefined ? {} : { defaultEffort }),
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * ACP runtime for DSH Agents. It starts an ACP agent (through `deveco acp`,
+ * `opencode acp`, or an in-process test agent), creates DSH-facing sessions,
+ * and translates ACP session updates and permission requests into the
+ * RuntimeEvent contract. The external agent keeps its own model, tools,
+ * skills, and login state.
+ */
+export class AcpAgentRuntime implements AgentRuntime {
+  private currentDescriptor: RuntimeDescriptor
+  private connection: ClientConnection | undefined
+  private connecting: Promise<ClientConnection> | undefined
+  private initializeResponse: InitializeResponse | undefined
+  private disposed = false
+  private readonly sessions = new Map<string, AcpSessionState>()
+
+  constructor(private readonly options: AcpRuntimeOptions) {
+    this.currentDescriptor = {
+      id: options.id,
+      displayName: options.displayName,
+      protocol: 'acp',
+      ...(options.version === undefined ? {} : { version: options.version }),
+      capabilities: [...(options.capabilities ?? DEFAULT_CAPABILITIES)],
+      ...(options.modes === undefined ? {} : { modes: options.modes }),
+      ...(options.metadata === undefined ? {} : { metadata: options.metadata }),
+    }
+  }
+
+  get descriptor(): RuntimeDescriptor {
+    return this.currentDescriptor
+  }
+
+  async health(): Promise<RuntimeHealth> {
+    if (this.disposed) return { status: 'unavailable', message: 'runtime disposed' }
+    if (this.connection?.signal.aborted) {
+      return {
+        status: 'unavailable',
+        message: 'ACP connection closed',
+        ...(this.options.transport.diagnostics
+          ? { details: { stderrTail: this.options.transport.diagnostics() } }
+          : {}),
+      }
+    }
+    return { status: 'ok' }
+  }
+
+  async createSession(options: RuntimeSessionOptions): Promise<RuntimeSession> {
+    this.assertUsable()
+    if (!options.cwd || !isAbsolute(options.cwd)) {
+      throw new AgentRuntimeError('INVALID_ARGUMENT', 'cwd must be an absolute path')
+    }
+    const connection = await this.ensureConnection()
+    const active = await connection.agent.buildSession(options.cwd).start()
+    let configOptions: readonly SessionConfigOption[] =
+      active.newSessionResponse.configOptions ?? []
+    try {
+      if (options.mode !== undefined) {
+        await connection.agent.request(methods.agent.session.setMode, {
+          sessionId: active.sessionId,
+          modeId: options.mode,
+        })
+      }
+      if (options.model !== undefined) {
+        const modelOption = selectConfigOption(configOptions, 'model')
+        if (modelOption === undefined) {
+          throw new AgentRuntimeError(
+            'CAPABILITY_UNSUPPORTED',
+            'ACP agent does not expose a selectable model configuration',
+          )
+        }
+        const response = await connection.agent.request(methods.agent.session.setConfigOption, {
+          sessionId: active.sessionId,
+          configId: modelOption.id,
+          value: options.model,
+        })
+        configOptions = response.configOptions
+      }
+      if (options.reasoningEffort !== undefined) {
+        const effortOption = selectConfigOption(configOptions, 'thought_level')
+        if (effortOption === undefined) {
+          throw new AgentRuntimeError(
+            'CAPABILITY_UNSUPPORTED',
+            'ACP agent does not expose a selectable reasoning effort configuration',
+          )
+        }
+        const response = await connection.agent.request(methods.agent.session.setConfigOption, {
+          sessionId: active.sessionId,
+          configId: effortOption.id,
+          value: options.reasoningEffort,
+        })
+        configOptions = response.configOptions
+      }
+    } catch (error) {
+      active.dispose()
+      if (!connection.signal.aborted) {
+        await connection.agent.request(methods.agent.session.close, {
+          sessionId: active.sessionId,
+        }).catch(() => {})
+      }
+      throw error
+    }
+    const modeOption = selectConfigOption(configOptions, 'mode')
+    const currentMode = active.modes?.currentModeId
+      ?? (typeof modeOption?.currentValue === 'string' ? modeOption.currentValue : undefined)
+    const effortOption = selectConfigOption(configOptions, 'thought_level')
+    const currentEffort = options.reasoningEffort
+      ?? (typeof effortOption?.currentValue === 'string' ? effortOption.currentValue : undefined)
+
+    const session: RuntimeSession = {
+      id: active.sessionId,
+      runtimeId: this.descriptor.id,
+      cwd: options.cwd,
+      status: 'ready',
+      ...(options.mode === undefined && currentMode === undefined
+        ? {}
+        : { mode: options.mode ?? currentMode }),
+      ...(options.model === undefined ? {} : { model: options.model }),
+      ...(currentEffort === undefined ? {} : { reasoningEffort: currentEffort }),
+    }
+    const state: AcpSessionState = {
+      active,
+      session,
+      configOptions,
+      queue: new AsyncEventQueue<RuntimeEvent>(),
+      pendingPermissions: new Map(),
+      busy: false,
+      pump: undefined,
+    }
+    if (active.modes?.availableModes) {
+      this.currentDescriptor = {
+        ...this.currentDescriptor,
+        modes: active.modes.availableModes.map((mode) => ({
+          id: mode.id,
+          name: mode.name,
+          ...(mode.description ? { description: mode.description } : {}),
+        })),
+      }
+    }
+    const models = modelsFromConfigOptions(configOptions)
+    if (models !== undefined) {
+      this.currentDescriptor = { ...this.currentDescriptor, models }
+    }
+    this.sessions.set(session.id, state)
+    state.pump = this.pump(state)
+    return session
+  }
+
+  async *prompt(
+    sessionId: string,
+    input: RuntimePromptInput,
+    options?: RuntimePromptOptions,
+  ): AsyncGenerator<RuntimeEvent> {
+    const state = this.requireSession(sessionId)
+    if (state.busy) {
+      throw new AgentRuntimeError('SESSION_BUSY', `session ${sessionId} already has a prompt in flight`)
+    }
+    state.busy = true
+    state.session = { ...state.session, status: 'busy' }
+    const onAbort = () => {
+      void this.cancel(sessionId).catch(() => {})
+    }
+    options?.signal?.addEventListener('abort', onAbort, { once: true })
+
+    try {
+      const promptPromise = state.active.prompt(input.text)
+      promptPromise.catch((error: unknown) => {
+        state.queue.push({
+          type: 'error',
+          sessionId,
+          message: messageOf(error),
+          code: 'PROTOCOL_ERROR',
+        })
+        state.queue.push({ type: 'turn/end', sessionId, stopReason: 'error' })
+      })
+      yield { type: 'turn/start', sessionId }
+
+      while (true) {
+        const next = await state.queue.next()
+        if (next.done) break
+        const event = next.value
+        if (event.type === 'mode/changed') {
+          state.session = { ...state.session, mode: event.modeId }
+        }
+        yield event
+        if (event.type === 'turn/end') break
+      }
+    } finally {
+      options?.signal?.removeEventListener('abort', onAbort)
+      state.busy = false
+      state.session = { ...state.session, status: 'ready' }
+    }
+  }
+
+  async cancel(sessionId: string): Promise<void> {
+    const state = this.requireSession(sessionId)
+    if (!state.busy) return
+    const connection = await this.ensureConnection()
+    await connection.agent.notify(methods.agent.session.cancel, { sessionId })
+  }
+
+  async close(sessionId: string): Promise<void> {
+    const state = this.sessions.get(sessionId)
+    if (!state) return
+    this.sessions.delete(sessionId)
+    state.session = { ...state.session, status: 'closed' }
+    state.queue.close()
+    for (const resolve of state.pendingPermissions.values()) resolve(undefined)
+    state.pendingPermissions.clear()
+    state.active.dispose()
+    if (this.connection !== undefined && !this.connection.signal.aborted) {
+      await this.connection.agent.request(methods.agent.session.close, { sessionId }).catch(() => {})
+    }
+  }
+
+  async setMode(sessionId: string, modeId: string): Promise<void> {
+    const state = this.requireSession(sessionId)
+    const connection = await this.ensureConnection()
+    await connection.agent.request(methods.agent.session.setMode, { sessionId, modeId })
+    state.session = { ...state.session, mode: modeId }
+  }
+
+  async selectModel(sessionId: string, modelId: string, reasoningEffort?: string): Promise<void> {
+    const state = this.requireSession(sessionId)
+    const option = selectConfigOption(state.configOptions, 'model')
+    if (option === undefined) {
+      throw new AgentRuntimeError(
+        'CAPABILITY_UNSUPPORTED',
+        `ACP session ${sessionId} does not expose a model configuration`,
+      )
+    }
+    const connection = await this.ensureConnection()
+    const response = await connection.agent.request(methods.agent.session.setConfigOption, {
+      sessionId,
+      configId: option.id,
+      value: modelId,
+    })
+    state.configOptions = response.configOptions
+    if (reasoningEffort !== undefined) {
+      const effortOption = selectConfigOption(state.configOptions, 'thought_level')
+      if (effortOption === undefined) {
+        throw new AgentRuntimeError(
+          'CAPABILITY_UNSUPPORTED',
+          `ACP session ${sessionId} does not expose a reasoning effort configuration`,
+        )
+      }
+      const effortResponse = await connection.agent.request(methods.agent.session.setConfigOption, {
+        sessionId,
+        configId: effortOption.id,
+        value: reasoningEffort,
+      })
+      state.configOptions = effortResponse.configOptions
+    }
+    const models = modelsFromConfigOptions(response.configOptions)
+    const effortModels = modelsFromConfigOptions(state.configOptions)
+    if (effortModels !== undefined) {
+      this.currentDescriptor = { ...this.currentDescriptor, models: effortModels }
+    } else if (models !== undefined) {
+      this.currentDescriptor = { ...this.currentDescriptor, models }
+    }
+    state.session = {
+      ...state.session,
+      model: modelId,
+      ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+    }
+  }
+
+  async respondPermission(sessionId: string, requestId: string, optionId: string): Promise<void> {
+    const state = this.requireSession(sessionId)
+    const resolve = state.pendingPermissions.get(requestId)
+    if (!resolve) {
+      throw new AgentRuntimeError('PERMISSION_UNKNOWN', `no pending permission request ${requestId}`)
+    }
+    state.pendingPermissions.delete(requestId)
+    resolve(optionId)
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return
+    this.disposed = true
+    this.connection?.close()
+    this.connection = undefined
+    await this.options.transport.close?.()
+    for (const [sessionId, state] of this.sessions) {
+      state.queue.close()
+      for (const resolve of state.pendingPermissions.values()) resolve(undefined)
+      state.pendingPermissions.clear()
+      state.active.dispose()
+      this.sessions.delete(sessionId)
+    }
+  }
+
+  private async ensureConnection(): Promise<ClientConnection> {
+    this.assertUsable()
+    if (this.connection) return this.connection
+    if (this.connecting) return this.connecting
+
+    this.connecting = (async () => {
+      const app: ClientApp = client({ name: this.options.clientInfo?.name ?? 'dsh-agents' })
+        .onRequest(methods.client.session.requestPermission, async (context) => {
+          const params = context.params
+          const state = this.sessions.get(params.sessionId)
+          if (!state || this.disposed) return { outcome: { outcome: 'cancelled' as const } }
+
+          const requestId = String(context.requestId)
+          const options: RuntimePermissionOption[] = params.options.map((option) => ({
+            id: option.optionId,
+            name: option.name,
+            kind: option.kind,
+          }))
+          const answer = new Promise<string | undefined>((resolve) => {
+            state.pendingPermissions.set(requestId, resolve)
+          })
+          state.queue.push({
+            type: 'permission/request',
+            sessionId: params.sessionId,
+            requestId,
+            toolCall: params.toolCall,
+            options,
+          })
+          const optionId = await answer
+          return optionId === undefined
+            ? { outcome: { outcome: 'cancelled' as const } }
+            : { outcome: { outcome: 'selected' as const, optionId } }
+        })
+
+      const connection = await this.options.transport.connect(app)
+      try {
+        const initialized = await connection.agent.request<InitializeResponse>(methods.agent.initialize, {
+          protocolVersion: PROTOCOL_VERSION,
+          clientCapabilities: {},
+          clientInfo: this.options.clientInfo ?? { name: 'dsh-agents', version: '0.0.1' },
+        })
+        if (initialized.protocolVersion !== PROTOCOL_VERSION) {
+          throw new AgentRuntimeError(
+            'PROTOCOL_ERROR',
+            `agent negotiated unsupported ACP version ${initialized.protocolVersion}`,
+          )
+        }
+        this.initializeResponse = initialized
+        const agentInfo = initialized.agentInfo
+        this.currentDescriptor = {
+          ...this.currentDescriptor,
+          ...(agentInfo?.version === undefined ? {} : { version: agentInfo.version }),
+        }
+        this.connection = connection
+        return connection
+      } catch (error) {
+        connection.close()
+        throw error
+      }
+    })()
+
+    try {
+      return await this.connecting
+    } finally {
+      this.connecting = undefined
+    }
+  }
+
+  private pump(state: AcpSessionState): Promise<void> {
+    return (async () => {
+      try {
+        while (!this.disposed && this.sessions.get(state.session.id) === state) {
+          const message = await state.active.nextUpdate()
+          if (message.kind === 'stop') {
+            state.queue.push({ type: 'turn/end', sessionId: state.session.id, stopReason: message.stopReason })
+            continue
+          }
+          this.translateUpdate(state, message.update)
+        }
+      } catch (error) {
+        if (this.disposed || this.sessions.get(state.session.id) !== state) return
+        state.queue.push({
+          type: 'error',
+          sessionId: state.session.id,
+          message: messageOf(error),
+          code: 'PROTOCOL_ERROR',
+        })
+        state.queue.push({ type: 'turn/end', sessionId: state.session.id, stopReason: 'error' })
+      }
+    })()
+  }
+
+  private translateUpdate(state: AcpSessionState, update: SessionUpdate): void {
+    const sessionId = state.session.id
+    switch (update.sessionUpdate) {
+      case 'agent_message_chunk': {
+        if (update.content.type === 'text') {
+          state.queue.push({ type: 'text/delta', sessionId, text: update.content.text })
+          return
+        }
+        break
+      }
+      case 'agent_thought_chunk': {
+        if (update.content.type === 'text') {
+          state.queue.push({ type: 'thought/delta', sessionId, text: update.content.text })
+          return
+        }
+        break
+      }
+      case 'tool_call': {
+        state.queue.push({
+          type: 'tool/start',
+          sessionId,
+          callId: update.toolCallId,
+          title: update.title,
+          ...(update.kind === undefined ? {} : { kind: update.kind }),
+          ...(update.rawInput === undefined ? {} : { input: update.rawInput }),
+        })
+        return
+      }
+      case 'tool_call_update': {
+        state.queue.push({
+          type: 'tool/update',
+          sessionId,
+          callId: update.toolCallId,
+          ...(update.status === undefined || update.status === null ? {} : { status: update.status }),
+          ...(update.title === undefined || update.title === null ? {} : { title: update.title }),
+          ...(update.content === undefined || update.content === null ? {} : { content: update.content }),
+        })
+        return
+      }
+      case 'plan': {
+        state.queue.push({ type: 'plan', sessionId, entries: update.entries })
+        return
+      }
+      case 'current_mode_update': {
+        state.session = { ...state.session, mode: update.currentModeId }
+        state.queue.push({ type: 'mode/changed', sessionId, modeId: update.currentModeId })
+        return
+      }
+      case 'config_option_update': {
+        state.configOptions = update.configOptions
+        const models = modelsFromConfigOptions(update.configOptions)
+        if (models !== undefined) {
+          this.currentDescriptor = { ...this.currentDescriptor, models }
+        }
+        break
+      }
+      default:
+        break
+    }
+    state.queue.push({ type: 'session/update', sessionId, update })
+  }
+
+  private requireSession(sessionId: string): AcpSessionState {
+    this.assertUsable()
+    const state = this.sessions.get(sessionId)
+    if (!state) throw new AgentRuntimeError('SESSION_NOT_FOUND', `unknown ACP session ${sessionId}`)
+    return state
+  }
+
+  private assertUsable(): void {
+    if (this.disposed) {
+      throw new AgentRuntimeError('RUNTIME_DISPOSED', `runtime ${this.descriptor.id} is disposed`)
+    }
+  }
+}

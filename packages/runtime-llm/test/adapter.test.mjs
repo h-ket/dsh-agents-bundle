@@ -1,0 +1,430 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { LlmError } from '@deepseek-ai/dsh-llm'
+import { AgentRuntimeLlmAdapter } from '../dist/index.js'
+
+function userMessage(text, source = { kind: 'user' }) {
+  return {
+    id: `user-${Math.random().toString(36).slice(2)}`,
+    role: 'user',
+    content: [{ type: 'text', text }],
+    source,
+  }
+}
+
+const allowDenyOptions = [
+  { id: 'allow', name: 'Allow once', kind: 'allow_once' },
+  { id: 'deny', name: 'Deny', kind: 'reject_once' },
+]
+
+const models = [
+  { id: 'model-a', name: 'Model A' },
+  { id: 'model-b', name: 'Model B' },
+]
+
+const routes = [
+  { provider: 'scripted-build', displayName: 'Scripted Build', mode: 'build', models },
+  { provider: 'scripted-plan', displayName: 'Scripted Plan', mode: 'plan', models },
+]
+
+class ScriptedRuntime {
+  constructor() {
+    this.descriptor = {
+      id: 'scripted',
+      displayName: 'Scripted Agent',
+      protocol: 'mock',
+      capabilities: ['session', 'resume', 'modes', 'modelCatalog', 'approvalBridge'],
+    }
+    this.script = [
+      { type: 'thought/delta', text: 'thinking' },
+      { type: 'text/delta', text: 'hello' },
+    ]
+    this.created = []
+    this.prompts = []
+    this.modeChanges = []
+    this.modelChanges = []
+    this.closed = []
+    this.permissionResponses = []
+    this.pendingPermission = undefined
+    this.nextSession = 0
+    this.nextPermission = 0
+  }
+
+  async health() {
+    return { status: 'ok' }
+  }
+
+  async createSession(options) {
+    const id = `rt-${++this.nextSession}`
+    this.created.push({ id, options })
+    return {
+      id,
+      runtimeId: 'scripted',
+      cwd: options.cwd,
+      status: 'ready',
+      ...(options.mode === undefined ? {} : { mode: options.mode }),
+      ...(options.model === undefined ? {} : { model: options.model }),
+    }
+  }
+
+  async *prompt(sessionId, input, options) {
+    this.prompts.push({ sessionId, text: input.text })
+    this.lastSignal = options?.signal
+    yield { type: 'turn/start', sessionId }
+    for (const item of this.script) {
+      if (item.type === 'permission/request') {
+        const requestId = `perm-${++this.nextPermission}`
+        const answer = new Promise((resolve) => {
+          this.pendingPermission = { requestId, resolve }
+        })
+        yield { ...item, sessionId, requestId }
+        await answer
+        continue
+      }
+      yield { ...item, sessionId }
+    }
+    yield { type: 'turn/end', sessionId, stopReason: 'end_turn' }
+  }
+
+  async cancel() {}
+
+  async close(sessionId) {
+    this.closed.push(sessionId)
+  }
+
+  async setMode(sessionId, modeId) {
+    this.modeChanges.push({ sessionId, modeId })
+  }
+
+  async selectModel(sessionId, modelId, reasoningEffort) {
+    this.modelChanges.push({
+      sessionId,
+      modelId,
+      ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+    })
+  }
+
+  async respondPermission(sessionId, requestId, optionId) {
+    assert.equal(this.pendingPermission?.requestId, requestId)
+    this.permissionResponses.push(optionId)
+    this.pendingPermission.resolve(optionId)
+    this.pendingPermission = undefined
+  }
+
+  async dispose() {}
+}
+
+function createAdapter(runtime, extra = {}) {
+  return new AgentRuntimeLlmAdapter({
+    runtime,
+    routes,
+    resolveCwd: () => '/workspace/project',
+    ...extra,
+  })
+}
+
+async function collect(adapter, options) {
+  const chunks = []
+  for await (const chunk of adapter.stream(options)) chunks.push(chunk)
+  return chunks
+}
+
+test('streams runtime text and reasoning as DSH content blocks', async () => {
+  const runtime = new ScriptedRuntime()
+  const adapter = createAdapter(runtime)
+
+  const chunks = await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-1',
+    messages: [userMessage('hello')],
+  })
+
+  assert.deepEqual(chunks.map((chunk) => chunk.type), [
+    'block-start',
+    'reasoning-delta',
+    'block-end',
+    'block-start',
+    'text-delta',
+    'block-end',
+    'finish',
+  ])
+  assert.equal(chunks[0].blockType, 'reasoning')
+  assert.equal(chunks[1].text, 'thinking')
+  assert.equal(chunks[3].blockType, 'text')
+  assert.equal(chunks[4].text, 'hello')
+  assert.equal(chunks[5].block.text, 'hello')
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+  assert.equal(runtime.created.length, 1)
+  assert.deepEqual(runtime.created[0].options, {
+    cwd: '/workspace/project',
+    mode: 'build',
+    model: 'model-a',
+  })
+
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-1',
+    messages: [userMessage('second')],
+  })
+  assert.equal(runtime.created.length, 1)
+  assert.deepEqual(runtime.prompts.map((prompt) => prompt.text), ['hello', 'second'])
+})
+
+test('uses only the newest direct user message, not generated context', async () => {
+  const runtime = new ScriptedRuntime()
+  const adapter = createAdapter(runtime)
+
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-2',
+    messages: [
+      userMessage('actual prompt'),
+      userMessage('runtime context snapshot', { kind: 'runtime-context' }),
+    ],
+  })
+  assert.equal(runtime.prompts[0].text, 'actual prompt')
+})
+
+test('publishes per-provider model catalogs and switches modes and models', async () => {
+  const runtime = new ScriptedRuntime()
+  const adapter = createAdapter(runtime)
+
+  assert.equal(adapter.providerInfo('scripted-build').name, 'Scripted Build')
+  assert.equal(adapter.providerInfo('scripted-plan').name, 'Scripted Plan')
+  assert.deepEqual(
+    (await adapter.listModels('scripted-build')).map((model) => model.id),
+    ['model-a', 'model-b'],
+  )
+  const resolved = await adapter.resolveModel('scripted-plan', 'model-b')
+  assert.equal(resolved.name, 'Model B')
+  assert.deepEqual(resolved.context, { contextWindow: 1_000_000 })
+
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-3',
+    messages: [userMessage('build something')],
+  })
+  await collect(adapter, {
+    provider: 'scripted-plan',
+    model: 'model-b',
+    sessionId: 'dsh-3',
+    messages: [userMessage('plan something')],
+  })
+  assert.equal(runtime.created.length, 1)
+  assert.deepEqual(runtime.modeChanges, [{ sessionId: 'rt-1', modeId: 'plan' }])
+  assert.deepEqual(runtime.modelChanges, [{ sessionId: 'rt-1', modelId: 'model-b' }])
+})
+
+test('a null runtimeModelId keeps the runtime current model', async () => {
+  const runtime = new ScriptedRuntime()
+  const adapter = new AgentRuntimeLlmAdapter({
+    runtime,
+    routes: [{
+      provider: 'scripted-current',
+      displayName: 'Scripted Current',
+      mode: 'build',
+      models: [{ id: 'current', name: 'Current', runtimeModelId: null }],
+    }],
+    resolveCwd: () => '/workspace/project',
+  })
+
+  await collect(adapter, {
+    provider: 'scripted-current',
+    model: 'current',
+    sessionId: 'dsh-current',
+    messages: [userMessage('hello')],
+  })
+  assert.deepEqual(runtime.created[0].options, {
+    cwd: '/workspace/project',
+    mode: 'build',
+  })
+})
+
+test('resolves a context window for model-switch compaction', async () => {
+  const runtime = new ScriptedRuntime()
+  const adapter = new AgentRuntimeLlmAdapter({
+    runtime,
+    contextWindow: 64000,
+    routes: [{
+      provider: 'scripted-context',
+      displayName: 'Scripted Context',
+      mode: 'build',
+      models: [
+        { id: 'inherited', name: 'Inherited' },
+        {
+          id: 'explicit',
+          name: 'Explicit',
+          contextWindow: 200000,
+          reasoning: {
+            efforts: [
+              { id: 'low', name: 'Low' },
+              { id: 'high', name: 'High' },
+            ],
+            defaultEffort: 'low',
+          },
+        },
+      ],
+    }],
+    resolveCwd: () => '/workspace/project',
+  })
+
+  assert.deepEqual((await adapter.resolveModel('scripted-context', 'inherited')).context, {
+    contextWindow: 64000,
+  })
+  assert.deepEqual((await adapter.resolveModel('scripted-context', 'explicit')).context, {
+    contextWindow: 200000,
+  })
+  assert.deepEqual((await adapter.resolveModel('scripted-context', 'explicit')).reasoning, {
+    efforts: [
+      { id: 'low', name: 'Low' },
+      { id: 'high', name: 'High' },
+    ],
+    defaultEffort: 'low',
+  })
+})
+
+test('forwards reasoning effort to the runtime', async () => {
+  const runtime = new ScriptedRuntime()
+  const adapter = createAdapter(runtime)
+
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    reasoningEffort: 'high',
+    sessionId: 'dsh-effort',
+    messages: [userMessage('first')],
+  })
+  assert.equal(runtime.created[0].options.reasoningEffort, 'high')
+
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    reasoningEffort: 'low',
+    sessionId: 'dsh-effort',
+    messages: [userMessage('second')],
+  })
+  assert.deepEqual(runtime.modelChanges, [{
+    sessionId: 'rt-1',
+    modelId: 'model-a',
+    reasoningEffort: 'low',
+  }])
+})
+
+test('prepareModels can lazily replace a route catalog', async () => {
+  const runtime = new ScriptedRuntime()
+  let calls = 0
+  const adapter = createAdapter(runtime, {
+    prepareModels: async (provider) => {
+      calls += 1
+      return [{ id: 'discovered', name: `Discovered for ${provider}` }]
+    },
+  })
+
+  assert.deepEqual(
+    (await adapter.listModels('scripted-build')).map((model) => model.id),
+    ['discovered'],
+  )
+  assert.equal(calls, 1)
+  await adapter.listModels('scripted-build')
+  assert.equal(calls, 1)
+})
+
+test('bridges permission requests to the configured handler', async () => {
+  const runtime = new ScriptedRuntime()
+  runtime.script = [
+    {
+      type: 'permission/request',
+      options: allowDenyOptions,
+      toolCall: { toolCallId: 'tool-1', title: 'Write a file' },
+    },
+    { type: 'text/delta', text: 'after permission' },
+  ]
+  let permissionContext
+  const adapter = createAdapter(runtime, {
+    resolvePermission: async (event, context) => {
+      assert.equal(event.options[0].id, 'allow')
+      permissionContext = context
+      return 'allow'
+    },
+  })
+
+  const chunks = await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-4',
+    messages: [userMessage('ask permission')],
+  })
+
+  assert.deepEqual(runtime.permissionResponses, ['allow'])
+  assert.equal(permissionContext.dshSessionId, 'dsh-4')
+  assert.equal(permissionContext.runtimeSessionId, 'rt-1')
+  assert.ok(permissionContext.signal instanceof AbortSignal)
+  assert.ok(chunks.some((chunk) => chunk.type === 'text-delta' && chunk.text === 'after permission'))
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+})
+
+test('fails closed when no permission handler is configured', async () => {
+  const runtime = new ScriptedRuntime()
+  runtime.script = [
+    { type: 'permission/request', options: allowDenyOptions },
+    { type: 'text/delta', text: 'done' },
+  ]
+  const adapter = createAdapter(runtime)
+
+  const chunks = await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-5',
+    messages: [userMessage('ask permission')],
+  })
+
+  assert.deepEqual(runtime.permissionResponses, ['deny'])
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+})
+
+test('rejects auxiliary DSH requests and unsupported models before creating a session', async () => {
+  const runtime = new ScriptedRuntime()
+  const adapter = createAdapter(runtime)
+
+  await assert.rejects(
+    async () => {
+      for await (const chunk of adapter.stream({
+        provider: 'scripted-build',
+        model: 'model-a',
+        sessionId: 'dsh-6',
+        purpose: 'title',
+        messages: [userMessage('title this')],
+      })) void chunk
+    },
+    (error) => error instanceof LlmError && error.code === 'RUNTIME_AUXILIARY_CALL',
+  )
+  await assert.rejects(
+    async () => {
+      for await (const chunk of adapter.stream({
+        provider: 'scripted-build',
+        model: 'missing',
+        sessionId: 'dsh-6',
+        messages: [userMessage('hello')],
+      })) void chunk
+    },
+    (error) => error instanceof LlmError && error.code === 'RUNTIME_UNKNOWN_MODEL',
+  )
+  assert.equal(runtime.created.length, 0)
+})
+
+test('closes runtime sessions on dispose', async () => {
+  const runtime = new ScriptedRuntime()
+  const adapter = createAdapter(runtime)
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-7',
+    messages: [userMessage('hello')],
+  })
+  await adapter.dispose()
+  assert.deepEqual(runtime.closed, ['rt-1'])
+})

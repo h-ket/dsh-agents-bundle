@@ -1,0 +1,35 @@
+{
+  "name": "dsh-runtime-acp",
+  "version": "0.1.0",
+  "description": "Agent Client Protocol (ACP) runtime adapter for DSH Agents.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test --test-isolation=none test/runtime.test.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.15.0",
+    "dsh-agent-runtime": "workspace:*",
+    "zod": "^4.6.6"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Agents",
+    "description": "为 DeepSeek Harness 增加可插拔的外部 Agent 运行时，首个接入为 DevEco Code（ACP）。"
+  }
+}

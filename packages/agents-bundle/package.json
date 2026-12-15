@@ -1,0 +1,34 @@
+{
+  "name": "dsh-agents-bundle",
+  "version": "0.1.0",
+  "description": "DSH Agents install entry: pluggable external agent runtimes for DeepSeek Harness.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0",
+    "node": ">=24.0.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "exports": {
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md"
+  ],
+  "dependencies": {
+    "dsh-agent-deveco": "workspace:*",
+    "dsh-agent-mode": "workspace:*",
+    "dsh-agent-runtime": "workspace:*"
+  },
+  "scripts": {
+    "test": "node --test --test-isolation=none test/bundle.test.mjs"
+  }
+}

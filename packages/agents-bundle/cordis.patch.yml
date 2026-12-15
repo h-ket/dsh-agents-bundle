@@ -1,0 +1,9 @@
+# DSH Agents install entry.
+# The core runtime registry is shared; agent rows register one runtime each.
+- insert:
+    - id: agent-runtime
+      name: dsh-agent-runtime
+    - id: agent-deveco
+      name: dsh-agent-deveco
+    - id: agent-mode
+      name: dsh-agent-mode

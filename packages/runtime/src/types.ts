@@ -1,0 +1,147 @@
+/**
+ * Shared vocabulary for external agent runtimes integrated into DSH.
+ *
+ * A runtime owns an external agent's loop, model access, tools, and vendor
+ * authentication. DSH owns sessions, approvals, subagents, and teams. This
+ * module intentionally contains no protocol-specific shapes.
+ */
+
+/** Protocol or transport family a runtime speaks. */
+export type RuntimeProtocol = 'acp' | 'codex-app-server' | 'claude-code' | 'dsh-sdk' | 'mock' | (string & {})
+
+/** Capabilities an integration may advertise and that DSH may rely on. */
+export const RUNTIME_CAPABILITIES = [
+  'session',
+  'resume',
+  'modes',
+  'modelCatalog',
+  'approvalBridge',
+  'toolBridge',
+  'subagents',
+  'teams',
+  'usage',
+] as const
+
+export type RuntimeCapability = (typeof RUNTIME_CAPABILITIES)[number]
+
+/** Coarse integration tier. A is full orchestration parity, C is one-shot. */
+export type RuntimeTier = 'A' | 'B' | 'C'
+
+export interface RuntimeMode {
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+}
+
+export interface RuntimeModel {
+  readonly id: string
+  readonly name: string
+  readonly provider?: string
+  readonly description?: string
+  readonly reasoningEfforts?: readonly string[]
+  readonly reasoning?: RuntimeReasoning
+}
+
+export interface RuntimeReasoningEffort {
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+}
+
+export interface RuntimeReasoning {
+  readonly efforts: readonly RuntimeReasoningEffort[]
+  readonly defaultEffort?: string
+}
+
+/** Everything DSH needs to list and describe a runtime without starting it. */
+export interface RuntimeDescriptor {
+  readonly id: string
+  readonly displayName: string
+  readonly protocol: RuntimeProtocol
+  readonly version?: string
+  readonly capabilities: readonly RuntimeCapability[]
+  readonly modes?: readonly RuntimeMode[]
+  readonly models?: readonly RuntimeModel[]
+  readonly metadata?: Readonly<Record<string, unknown>>
+}
+
+export type RuntimeHealthStatus = 'ok' | 'degraded' | 'unavailable'
+
+export interface RuntimeHealth {
+  readonly status: RuntimeHealthStatus
+  readonly message?: string
+  readonly details?: Readonly<Record<string, unknown>>
+}
+
+export interface RuntimeSessionOptions {
+  /** Absolute host path. WSL/remote translation is the adapter's job. */
+  readonly cwd: string
+  readonly mode?: string
+  readonly model?: string
+  readonly reasoningEffort?: string
+  readonly metadata?: Readonly<Record<string, unknown>>
+}
+
+export type RuntimeSessionStatus = 'ready' | 'busy' | 'closed' | 'error'
+
+export interface RuntimeSession {
+  readonly id: string
+  readonly runtimeId: string
+  readonly cwd: string
+  readonly status: RuntimeSessionStatus
+  readonly mode?: string
+  readonly model?: string
+  readonly reasoningEffort?: string
+}
+
+export interface RuntimePromptInput {
+  readonly text: string
+}
+
+export interface RuntimePromptOptions {
+  readonly signal?: AbortSignal
+}
+
+export interface RuntimePermissionOption {
+  readonly id: string
+  readonly name: string
+  readonly kind?: string
+}
+
+/**
+ * Protocol-neutral event stream. A prompt ends with turn/end (or error).
+ * Adapters may additionally emit session/update for vendor data DSH should
+ * retain without interpreting yet.
+ */
+export type RuntimeEvent =
+  | { readonly type: 'turn/start'; readonly sessionId: string }
+  | { readonly type: 'text/delta'; readonly sessionId: string; readonly text: string }
+  | { readonly type: 'thought/delta'; readonly sessionId: string; readonly text: string }
+  | {
+      readonly type: 'tool/start'
+      readonly sessionId: string
+      readonly callId: string
+      readonly title?: string
+      readonly kind?: string
+      readonly input?: unknown
+    }
+  | {
+      readonly type: 'tool/update'
+      readonly sessionId: string
+      readonly callId: string
+      readonly status?: string
+      readonly title?: string
+      readonly content?: unknown
+    }
+  | { readonly type: 'plan'; readonly sessionId: string; readonly entries: unknown }
+  | {
+      readonly type: 'permission/request'
+      readonly sessionId: string
+      readonly requestId: string
+      readonly toolCall?: unknown
+      readonly options: readonly RuntimePermissionOption[]
+    }
+  | { readonly type: 'mode/changed'; readonly sessionId: string; readonly modeId: string }
+  | { readonly type: 'session/update'; readonly sessionId: string; readonly update: unknown }
+  | { readonly type: 'turn/end'; readonly sessionId: string; readonly stopReason?: string }
+  | { readonly type: 'error'; readonly sessionId: string; readonly message: string; readonly code?: string }
