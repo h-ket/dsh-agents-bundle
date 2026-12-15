@@ -2,6 +2,8 @@
 
 Pluggable external agent runtimes for DeepSeek Harness (DSH).
 
+第一次向AI许愿得到的产品，当前用于将DevEco Code接入DeepSeek Harness，过于粗糙，不建议实际使用
+
 目标是让 DSH 成为 Agent 宿主和编排层：外部 Agent（DevEco Code、Antigravity、Claude Code、Codex 等）作为可插拔运行时接入，保留自己的模型、工具、skills 和登录状态；会话、审批、子代理和团队由 DSH 统一管理。
 
 当前版本：**v0.1.0**。这是“多 Agent 可插拔 DSH 宿主”通用目标的**单例实现**：首个且当前唯一接入的专用 Agent 是 DevEco Code；DSH Native 作为原生对照分支保留。完整版本说明见 [CHANGELOG.md](CHANGELOG.md)。
