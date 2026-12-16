@@ -34,6 +34,34 @@ function runtimeModelToLlmModel(model: RuntimeModel): RuntimeLlmModel {
   }
 }
 
+function currentFallbackModel(definition: AgentDefinition): RuntimeLlmModel {
+  return {
+    id: currentRuntimeModelId(definition.id),
+    name: `Current ${definition.name} model`,
+    description: 'Keep the model currently configured in the external agent.',
+    runtimeModelId: null,
+  }
+}
+
+function errorDetails(error: unknown): string[] {
+  const details: string[] = []
+  const seen = new Set<unknown>()
+  let current: unknown = error
+  for (let depth = 0; depth < 5 && current !== null && current !== undefined && !seen.has(current); depth += 1) {
+    seen.add(current)
+    if (current instanceof Error) {
+      if (current.message.length > 0) details.push(current.message)
+      const code = (current as unknown as { code?: unknown }).code
+      if (typeof code === 'string' && code.length > 0) details.push(code)
+      current = current.cause
+    } else {
+      details.push(String(current))
+      break
+    }
+  }
+  return details
+}
+
 function createAcpRuntime(definition: AgentDefinition): AcpAgentRuntime {
   const hasAcpModes = definition.modes.some((mode) => mode.acpModeId !== undefined)
   const capabilities = definition.capabilities
@@ -81,8 +109,18 @@ async function probeAcpAgent(
     }
   } catch (error) {
     if (signal.aborted) throw new Error('agent connection test was cancelled')
+    const details = errorDetails(error)
+    const combined = details.join(' ')
+    if (/\bENOENT\b/.test(combined)) {
+      throw new Error(
+        `Agent CLI not found: "${definition.launch.command}". Check the command and that it is available on PATH.`,
+        { cause: error },
+      )
+    }
     throw new Error(
-      `ACP connection test failed: ${error instanceof Error ? error.message : String(error)}`,
+      `ACP connection test failed for "${definition.name}" (${definition.launch.command}): ${
+        error instanceof Error ? error.message : String(error)
+      }`,
       { cause: error },
     )
   } finally {
@@ -96,12 +134,8 @@ async function activateAcpAgent(
   context: AgentBackendContext,
 ): Promise<ActiveAgentBackend> {
   const runtime = createAcpRuntime(definition)
-  const fallbackModel: RuntimeLlmModel = {
-    id: currentRuntimeModelId(definition.id),
-    name: `Current ${definition.name} model`,
-    description: 'Keep the model currently configured in the external agent.',
-    runtimeModelId: null,
-  }
+  let currentDefinition = definition
+  const fallbackModel = currentFallbackModel(definition)
   const routes: RuntimeLlmRoute[] = definition.modes.map((mode) => ({
     provider: mode.providerId,
     displayName: `${definition.name} · ${mode.label}`,
@@ -118,7 +152,8 @@ async function activateAcpAgent(
         try {
           const discovered = (runtime.descriptor.models ?? []).map(runtimeModelToLlmModel)
           if (discovered.length === 0) return
-          const byId = new Map<string, RuntimeLlmModel>([[fallbackModel.id, fallbackModel]])
+          const currentFallback = currentFallbackModel(currentDefinition)
+          const byId = new Map<string, RuntimeLlmModel>([[currentFallback.id, currentFallback]])
           for (const model of discovered) byId.set(model.id, model)
           models = [...byId.values()]
         } finally {
@@ -153,6 +188,19 @@ async function activateAcpAgent(
     runtime,
     adapter,
     routes,
+    refreshDefinition: async (next) => {
+      if (next.id !== definition.id) return
+      currentDefinition = next
+      const fallback = currentFallbackModel(next)
+      models = models.map((model) => model.runtimeModelId === null ? { ...fallback } : model)
+      for (const mode of next.modes) {
+        adapter.updateRouteDisplay(
+          mode.providerId,
+          `${next.name} · ${mode.label}`,
+          fallback.name,
+        )
+      }
+    },
     releaseSession: async (dshSessionId) => adapter.releaseSession(dshSessionId),
     dispose: async () => {
       await adapter.dispose().catch(() => {})

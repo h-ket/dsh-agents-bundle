@@ -106,7 +106,6 @@ test('activates configured custom agents as runtimes and provider routes', async
     const agents = await env.ctx.agentCatalog.list()
     assert.equal(agents.length, 1)
     assert.equal(agents[0].id, 'custom-1')
-    assert.equal(agents[0].editable, true)
     assert.equal(agents[0].error, undefined)
     assert.deepEqual(agents[0].providerIds, ['custom-1-default'])
     assert.equal(env.ctx.agentRuntimes.require('custom-1').descriptor.displayName, 'Custom One')
@@ -259,6 +258,131 @@ test('saves and removes custom agents through configEditor', async () => {
     assert.deepEqual(env.ctx.configEditor.current.customAgents, [])
     assert.equal(env.ctx.agentRuntimes.get('custom-save'), undefined)
     assert.deepEqual(env.ctx.llm.listProviders(), [{ id: 'native', name: 'Native Sentinel' }])
+  } finally {
+    await env.dispose()
+  }
+})
+
+test('seeds package-provided Agent defaults into local definitions once', async () => {
+  const env = await setup({})
+  try {
+    env.catalogFiber.entry = { id: 'agent-catalog' }
+    const template = {
+      id: 'template-seed',
+      name: 'Template Seed',
+      protocol: 'acp',
+      launch: { command: 'custom-agent', args: ['acp'] },
+      modes: [{ id: 'default', label: 'Default', providerId: 'template-seed-default' }],
+      discoverModels: false,
+    }
+    const disposeTemplate = env.ctx.agentCatalog.registerTemplate(template)
+    await env.ctx.agentCatalog.idle()
+    assert.deepEqual(env.ctx.configEditor.current.customAgents.map((agent) => agent.id), ['template-seed'])
+    assert.deepEqual(env.ctx.configEditor.current.seededDefaults, ['template-seed'])
+    const seeded = await env.ctx.agentCatalog.list()
+    assert.equal(seeded.length, 1)
+    assert.equal(seeded[0].id, 'template-seed')
+
+    const saved = await env.ctx.agentCatalog.save({
+      ...template,
+      name: 'Edited Seed',
+    }, new AbortController().signal)
+    assert.equal(saved.name, 'Edited Seed')
+    assert.ok(env.ctx.agentRuntimes.get('template-seed'))
+
+    disposeTemplate()
+    await env.ctx.agentCatalog.idle()
+    assert.ok(env.ctx.agentRuntimes.get('template-seed'))
+    assert.equal((await env.ctx.agentCatalog.list()).length, 1)
+
+    await env.ctx.agentCatalog.remove('template-seed')
+    assert.deepEqual(await env.ctx.agentCatalog.list(), [])
+    assert.deepEqual(env.ctx.configEditor.current.customAgents, [])
+    assert.deepEqual(env.ctx.configEditor.current.seededDefaults, ['template-seed'])
+
+    const disposeAgain = env.ctx.agentCatalog.registerTemplate(template)
+    await env.ctx.agentCatalog.idle()
+    assert.deepEqual(await env.ctx.agentCatalog.list(), [])
+    assert.deepEqual(env.ctx.configEditor.current.customAgents, [])
+
+    assert.deepEqual(await env.ctx.agentCatalog.restoreDefaults(), ['template-seed'])
+    const restored = await env.ctx.agentCatalog.list()
+    assert.equal(restored.length, 1)
+    assert.equal(restored[0].id, 'template-seed')
+    assert.equal(restored[0].name, 'Template Seed')
+    assert.equal((await env.ctx.agentCatalog.restoreDefaults()).length, 0)
+    disposeAgain()
+  } finally {
+    await env.dispose()
+  }
+})
+
+test('metadata-only edits keep the active runtime and refresh provider labels', async () => {
+  const env = await setup({ customAgents: [customAgent()] })
+  try {
+    env.catalogFiber.entry = { id: 'agent-catalog' }
+    const signal = new AbortController().signal
+    const runtimeBefore = env.ctx.agentRuntimes.require('custom-1')
+    const saved = await env.ctx.agentCatalog.save({
+      ...customAgent(),
+      name: 'Renamed Custom',
+      description: 'Updated description',
+    }, signal)
+    assert.equal(saved.name, 'Renamed Custom')
+    assert.equal(saved.description, 'Updated description')
+    assert.equal(env.ctx.agentRuntimes.require('custom-1'), runtimeBefore)
+    assert.equal(
+      env.ctx.llm.listProviders().find((provider) => provider.id === 'custom-1-default')?.name,
+      'Renamed Custom · Default',
+    )
+    const models = await env.ctx.llm.listModels('custom-1-default')
+    assert.equal(
+      models.find((model) => model.id === '__custom_1_current__')?.name,
+      'Current Renamed Custom model',
+    )
+
+    await env.ctx.agentCatalog.save({
+      ...customAgent(),
+      name: 'Renamed Custom',
+      launch: { command: 'custom-agent', args: ['acp', '--updated'] },
+    }, signal)
+    assert.notEqual(env.ctx.agentRuntimes.require('custom-1'), runtimeBefore)
+    assert.equal(env.ctx.llm.listProviders().find((provider) => provider.id === 'custom-1-default')?.name, 'Renamed Custom · Default')
+  } finally {
+    await env.dispose()
+  }
+})
+
+test('probe timeout and cancellation are reported as distinct errors', { timeout: 2000 }, async () => {
+  const env = await setup({ probeTimeoutMs: 30 })
+  try {
+    const disposeBackend = env.ctx.agentCatalog.registerBackend({
+      protocol: 'slow',
+      probe() {
+        // Never settles: the catalog timeout/cancellation must not depend on
+        // backend cooperation to answer the caller.
+        return new Promise(() => {})
+      },
+      async activate() {
+        throw new Error('not used')
+      },
+    })
+    const draft = {
+      id: 'slow-agent',
+      name: 'Slow Agent',
+      protocol: 'slow',
+      launch: { command: 'unused' },
+      modes: [],
+    }
+    await assert.rejects(
+      env.ctx.agentCatalog.probe(draft, new AbortController().signal),
+      (error) => error.code === 'probe-timeout',
+    )
+    const controller = new AbortController()
+    const pending = env.ctx.agentCatalog.probe(draft, controller.signal)
+    controller.abort()
+    await assert.rejects(pending, (error) => error.code === 'probe-cancelled')
+    disposeBackend()
   } finally {
     await env.dispose()
   }

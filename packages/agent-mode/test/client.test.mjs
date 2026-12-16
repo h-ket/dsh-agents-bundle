@@ -274,6 +274,104 @@ test('provider prefix stripping follows external-agent membership, not a provide
   )
 })
 
+test('agent drafts preserve fields hidden from the edit form', () => {
+  const plugin = loadPlugin()
+  const source = {
+    id: 'deveco',
+    name: 'DevEco Code',
+    description: 'Original description',
+    protocol: 'acp',
+    launch: {
+      command: 'deveco',
+      args: ['acp'],
+      cwd: 'C:/work',
+      env: { FOO: 'bar' },
+      shell: true,
+    },
+    modes: [
+      { id: 'Plan Mode', label: 'Plan', providerId: 'deveco-plan' },
+      { id: 'build', label: 'Build', providerId: 'deveco-build' },
+    ],
+    defaultModeId: 'build',
+    capabilities: ['session', 'modes'],
+    version: '1.2.3',
+    metadata: { vendor: 'Acme' },
+    contextWindow: 123456,
+    discoverModels: false,
+  }
+  const draft = plugin.__test.draftFromAgent(source)
+  assert.equal(draft.kind, 'edit')
+  assert.equal(draft.modelContextWindow, 123456)
+  assert.equal(draft.command, 'deveco')
+  assert.equal(draft.cwd, 'C:/work')
+
+  const payload = plugin.__test.draftToPayload({
+    ...draft,
+    name: 'Edited name',
+  })
+  assert.equal(JSON.stringify(payload.launch), JSON.stringify({
+    command: 'deveco',
+    args: ['acp'],
+    cwd: 'C:/work',
+    env: { FOO: 'bar' },
+    shell: true,
+  }))
+  assert.deepEqual([...payload.modes.map((mode) => mode.providerId)], ['deveco-plan', 'deveco-build'])
+  assert.deepEqual([...payload.modes.map((mode) => mode.label)], ['Plan', 'Build'])
+  assert.equal(payload.defaultModeId, 'build')
+  assert.deepEqual([...payload.capabilities], ['session', 'modes'])
+  assert.equal(payload.version, '1.2.3')
+  assert.equal(JSON.stringify(payload.metadata), JSON.stringify({ vendor: 'Acme' }))
+  assert.equal(payload.modelContextWindow, 123456)
+  assert.equal(payload.discoverModels, false)
+})
+
+test('maps Host-load and probe errors to initialization-friendly messages', () => {
+  const plugin = loadPlugin()
+  const t = (key, params) => params === undefined ? key : `${key}:${JSON.stringify(params)}`
+  assert.equal(plugin.__test.isHostNotReadyError('transport failure for /dsh-agents/list: HTTP 405'), true)
+  assert.equal(plugin.__test.isHostNotReadyError('owner required'), false)
+  assert.equal(
+    plugin.__test.catalogErrorMessage('transport failure for /dsh-agents/list: HTTP 405', t),
+    'hostNotReady',
+  )
+  assert.equal(plugin.__test.catalogErrorMessage('boom', t), 'loadError:{"message":"boom"}')
+  assert.equal(
+    plugin.__test.probeErrorMessage(Object.assign(new Error('slow'), { code: 'probe-timeout' }), t),
+    'testTimeout',
+  )
+  assert.equal(
+    plugin.__test.probeErrorMessage(Object.assign(new Error('cancelled'), { code: 'probe-cancelled' }), t),
+    'testCancelled',
+  )
+  assert.equal(plugin.__test.probeErrorMessage(new Error('ENOENT'), t), 'ENOENT')
+})
+
+test('distinguishes runtime-affecting edits from metadata-only edits', () => {
+  const plugin = loadPlugin()
+  const source = {
+    id: 'custom-1',
+    name: 'Custom One',
+    protocol: 'acp',
+    launch: { command: 'custom-agent', args: ['acp'] },
+    modes: [{ id: 'default', label: 'Default', providerId: 'custom-1-default' }],
+    defaultModeId: 'default',
+  }
+  const draft = plugin.__test.draftFromAgent(source)
+  assert.equal(plugin.__test.runtimeSettingsChanged(source, draft), false)
+  assert.equal(
+    plugin.__test.runtimeSettingsChanged(source, {
+      ...draft,
+      name: 'Renamed',
+      description: 'Only display metadata changed',
+      defaultModeId: 'default',
+    }),
+    false,
+  )
+  assert.equal(plugin.__test.runtimeSettingsChanged(source, { ...draft, argsText: 'acp\n--new' }), true)
+  assert.equal(plugin.__test.runtimeSettingsChanged(source, { ...draft, modes: [] }), true)
+})
+
 test('catalog store refreshes, saves, and reports RPC failures', async () => {
   const plugin = loadPlugin()
   const calls = []
@@ -294,6 +392,19 @@ test('catalog store refreshes, saves, and reports RPC failures', async () => {
   await store.save({ id: 'custom-1' })
   assert.deepEqual(calls.map((call) => call.endpoint), ['list', 'save', 'list'])
   assert.ok(calls.every((call) => call.channel === '/dsh-agents'))
+
+  const restoreCalls = []
+  const restoreStore = plugin.__test.createCatalogStore({
+    rpc: {
+      async call(_channel, endpoint) {
+        restoreCalls.push(endpoint)
+        if (endpoint === 'restoreDefaults') return { ok: true, value: { restored: ['deveco'] } }
+        return { ok: true, value: { agents: [] } }
+      },
+    },
+  })
+  assert.deepEqual(await restoreStore.restoreDefaults(), ['deveco'])
+  assert.deepEqual(restoreCalls, ['restoreDefaults', 'list'])
 
   const failing = plugin.__test.createCatalogStore({
     rpc: {

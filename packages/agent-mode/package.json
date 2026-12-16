@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-mode",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Generic Agent Mode UI for DSH: agent/mode/model selection from the Host agent catalog, plus a Settings agents management page.",
   "type": "module",
   "main": "./index.js",

@@ -17,10 +17,20 @@
 
 DevEco Code CLI 只在实际使用 DevEco Agent 时才启动，但需要本机已安装并登录 `deveco` CLI。
 
+## 从安装到开始使用
+
+1. 安装并启用本 bundle 后，完整退出并重启 DSH。
+2. 打开 **Settings → Agents**；页面顶部显示“开始使用”四步引导。
+3. 在任一可用 Agent（例如 `DevEco Code`）上点击 **Test connection**，确认返回模式和模型；失败可以重试或取消，Host 默认 30 秒超时。
+4. 点击引导中的 **New chat / 新建会话**，在 composer 选择 Agent、Mode、Model，发送一条消息；收到第一条回复即完成初始化。
+5. 引导可收起，并通过 **Quick start / 快速开始** 重新打开。若只刷新了客户端而 Host 尚未加载，页面会提示完整退出并重启 DSH。
+
 ## 能力
 
 - 在 composer 提供 Agent / Mode / Model 选择；
-- Agent 包提供的 Agent 与本地添加的 ACP Agent 统一显示在同一个列表；
-- Settings → Agents 可添加、测试、编辑、删除本地 ACP Agent；
+- Agent 包提供的默认定义首次加载时种入本地 `customAgents` 定义表，之后与本地添加的 ACP Agent 完全同权，统一显示在同一个列表；
+- Settings → Agents 可添加、测试、编辑、删除所有 Agent；所有 Agent 行支持 Test connection、Edit 和 Remove；
+- 编辑本地 Agent 的名称、描述、默认模式不重启运行时；修改启动命令、参数、cwd、模式等运行字段才会重建并提示会话可能中断；
+- 删除种入后的 DevEco Code 不会因为 `agent-deveco` 子 bundle 仍安装而自动恢复；工具栏 **Restore package defaults / 恢复包默认 Agent** 可重新添加被删除的包默认 Agent，不覆盖已存在/已编辑的 Agent；
 - 没有内置/外部分类和启用开关；
 - 当前仅支持 ACP 协议；环境变量、密钥、图标和 shell 尚未在 Agent 管理页提供编辑。

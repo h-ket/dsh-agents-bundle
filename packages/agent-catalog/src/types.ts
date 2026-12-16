@@ -39,7 +39,7 @@ export interface AgentDefinition {
   readonly id: string
   readonly name: string
   readonly description?: string
-  /** Protocol backend key; v0.1.1 ships `acp`. */
+  /** Protocol backend key; v0.1.2 ships `acp`. */
   readonly protocol: string
   readonly launch: AgentLaunchDefinition
   readonly modes: readonly AgentModeDefinition[]
@@ -82,6 +82,8 @@ export interface ActiveAgentBackend {
   readonly runtime: AgentRuntime
   readonly adapter: LlmAdapter
   readonly routes: readonly RuntimeLlmRoute[]
+  /** Refresh display-only metadata while keeping the runtime and sessions alive. */
+  refreshDefinition?(definition: AgentDefinition): void | Promise<void>
   /** Release the runtime session bound to a disposed DSH session. */
   releaseSession(dshSessionId: string): Promise<void>
   /** Close every runtime session and the backing process. */
@@ -111,7 +113,6 @@ export interface AgentView {
   readonly id: string
   readonly name: string
   readonly description?: string
-  readonly editable: boolean
   readonly protocol: string
   readonly error?: string
   readonly modes: readonly AgentModeView[]
@@ -120,6 +121,7 @@ export interface AgentView {
   readonly launch: AgentLaunchDefinition
   readonly capabilities?: readonly RuntimeCapability[]
   readonly version?: string
+  readonly metadata?: Readonly<Record<string, unknown>>
   readonly contextWindow?: number
   readonly discoverModels?: boolean
 }

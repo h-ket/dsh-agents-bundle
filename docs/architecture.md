@@ -10,14 +10,14 @@ DSH 成为 Agent 宿主与编排层。用户选择某个 Agent 模式后，获�
 
 DevEco Code（`deveco acp`）是第一个案例，不是唯一案例。
 
-## v0.1.1 定位
+## v0.1.2 定位
 
-v0.1.1 把“Agent 如何接入”抽成通用 catalog：Agent 定义是数据，协议由 backend 实现，DSH provider 路由由核心生成。DevEco Code 是第一个按独立 bundle 开发的专用 Agent；发布时由 staging 把开发 bundle 组合为一个顶层 bundle，并保留显式的 `core` / `agent-deveco` 子 bundle 分界。Agent 管理没有内置/外部分类，也没有启用/禁用状态。
+v0.1.2 把“Agent 如何接入”抽成通用 catalog：Agent 定义是数据，协议由 backend 实现，DSH provider 路由由核心生成。DevEco Code 是第一个按独立 bundle 开发的专用 Agent；发布时由 staging 把开发 bundle 组合为一个顶层 bundle，并保留显式的 `core` / `agent-deveco` 子 bundle 分界。Agent 管理没有内置/外部分类，也没有启用/禁用状态；v0.1.2 补齐初始化引导、全量 Agent 测试连接、包默认定义种入和元数据编辑生命周期。
 
 - 核心契约、ACP 适配、Agent catalog 和 LLM 桥接不引用 DevEco；
 - `dsh-agent-deveco` 只贡献 DevEco 名称、命令、模式与 provider id 数据；开发期经独立 bundle 加载，发布期成为 `agent-deveco` 子 bundle；
 - `dsh-agent-mode` 是通用客户端 UI，从 Host catalog 读取 Agent/Mode，并新增 Settings Agents 管理页；
-- 本地 Agent 目前通过 ACP backend 接入，定义保存在 profile 的 `customAgents` 配置中；Agent 包提供的定义和本地定义合并在同一列表。
+- Agent 目前通过 ACP backend 接入，定义保存在 profile 的 `customAgents` 配置中；Agent 包提供的默认定义只种入一次，之后和手动添加的 Agent 在同一个列表中同权管理。
 
 ## 分层
 
@@ -44,22 +44,25 @@ v0.1.1 把“Agent 如何接入”抽成通用 catalog：Agent 定义是数据�
   - 定义 `AgentDefinition`：id、名称、协议、启动命令/参数/环境、模式、provider id、上下文容量、是否探测模型等；
   - 定义 `AgentBackend` 接口（`probe` / `activate`）并提供 ACP 实现：通过 `dsh-runtime-acp` 创建 `AcpAgentRuntime`，通过 `dsh-runtime-llm` 创建共享 adapter；
   - 每个已激活 Agent 注册一个 runtime 和一组模式→provider 路由；同一 Agent 的路由共享一个 DSH session → runtime session 映射；
-  - Agent 包通过 `registerTemplate()` 贡献定义，本地定义保存在本插件 volatile 配置 `customAgents`；配置通过 `configEditor` 写入，变更后按定义 diff 只重建受影响的 Agent；没有 enabled/disabled 字段；
+  - Agent 包通过 `registerTemplate()` 贡献默认定义；默认 id 第一次出现时，将定义写入本地 `customAgents` 并记录到 volatile 配置 `seededDefaults`，之后不再自动种入；所有 Agent 都是本地定义，可编辑可删除；配置通过 `configEditor` 写入，变更后按运行相关字段 diff 只重建受影响的 Agent；没有 enabled/disabled 字段；
+  - name、description、defaultModeId 只在原地刷新；name 变化通过 `AcpAgentRuntime` 的 `refreshDefinition` 和 LLM adapter 的 `updateRouteDisplay` 刷新 Provider/fallback 显示名，再 `replace` 同一批 LLM provider 路由，不卸载 runtime、不关闭 session；
+  - `probe` 和 `save` 的自动探测共享可取消超时（plugin config `probeTimeoutMs`，默认 30000ms）；RPC 区分 `probe-timeout` / `probe-cancelled`；ACP CLI 缺失时返回带命令名的错误；
   - 对外提供 owner-only 的 `/dsh-agents` RPC（Host/Client `connection.rpc`）：
-    - `list`：返回所有 Agent 包提供的和本地定义的 AgentView（含 `editable`、错误字段，无 source/enabled/status）；
-    - `probe`：临时 ACP 会话读取模式/模型，不写配置；
-    - `save`：校验、必要时探测模式、写 `customAgents` 并激活；
-    - `remove`：移除本地 Agent；
+    - `list`：返回所有本地定义（含由包默认值种入的）AgentView（含 `metadata`、错误字段，无 source/enabled/status/editable）；尚未种入的模板默认值仅作为无配置写入能力时的回退显示；
+    - `probe`：临时 ACP 会话读取模式/模型，不写配置；对已有 Agent 的 Test connection 复用同一入口；
+    - `save`：校验、必要时探测模式、写 `customAgents` 并激活；任何 Agent（包括种子默认值）都可直接编辑；
+    - `remove`：移除任意 Agent；已种入默认值被删除后保留 `seededDefaults` 标记，不会因包仍安装而自动回来；
+    - `restoreDefaults`：把缺失的模板默认定义重新写入 `customAgents`（不覆盖仍存在的本地定义），用于恢复被删除的包默认 Agent；
   - 该 RPC 是低层 connection RPC，不是 DSH 构建期生成的 `ctx.remote` 命名空间；因此自行检查 `peer.principal.kind === 'owner'`；
   - 审批桥和 DSH session cwd 解析是 DSH 专属胶水，放在核心内，再以回调传给协议 backend；
-  - 当前限制：只支持 ACP；Settings 未提供密钥/环境变量编辑；编辑或删除激活中的 Agent 会中断该 Agent 的现有会话。
+  - 当前限制：只支持 ACP；Settings 未提供密钥/环境变量编辑；只有运行相关字段变化或删除才会中断该 Agent 的现有会话。
 
 ### 4. Agent 包层（开发期独立 bundle / 发布期子 bundle）
 
 - `dsh-agent-deveco`（开发期由 `dsh-agent-deveco-bundle` 加载；发布期合入 `dsh-agents-bundle`）
   - 只贡献 DevEco Code 的定义数据：名称、默认 `deveco acp` 命令、Plan / Build / Ask / Goal 模式和 `deveco-*` provider id；
   - 默认 mode 为 Plan；Windows 下默认 shell 以支持 npm `deveco.cmd` shim；
-  - 通过 `ctx.agentCatalog.registerTemplate()` 注册，模板卸载时由 catalog 清理其 runtime/provider 路由；
+  - 通过 `ctx.agentCatalog.registerTemplate()` 贡献默认定义；首次加载时种入本地定义，此后模板卸载不会移除已种入的本地 Agent；
   - CLI 延迟启动：加载插件本身不要求 DevEco 已安装。
 
 ### 5. 能力包层
@@ -74,10 +77,13 @@ v0.1.1 把“Agent 如何接入”抽成通用 catalog：Agent 定义是数据�
 - `dsh-agent-mode`
   - client-only；以更低 priority 覆盖 composer 的 preset/model 单元；
   - 通过 `/dsh-agents` RPC 读取 Agent catalog；环境不包含 DevEco 字符串或 `deveco-` 前缀判断；
-  - 提供 Agent（DSH Native、已安装 Agent 包提供的定义、本地 Agent）、Mode、Model 三级选择；Model 菜单模仿原生两级格式（Model / Effort 子菜单）；
+  - 提供 Agent（DSH Native、已种入的包默认 Agent、本地 Agent）、Mode、Model 三级选择；Model 菜单模仿原生两级格式（Model / Effort 子菜单）；
   - DSH Native 的 Mode 是 DSH presets，外部 Agent 的 Mode 来自 catalog；Provider 归属由 catalog 元数据决定；
   - 支持 Provider 分组、模型名去 Provider 前缀、思考档位、同一会话的选择记忆，以及按 Model → Mode → Agent 顺序的 icon-only 收缩；
-  - 通过 `settings.section` 注册 Settings → Agents 页面（id `agents`，order 25）：统一列出 Agent 包提供的定义与本地定义，不显示内置/外部分类，不提供启用开关，也不列出 DSH Native；本地 Agent 支持添加、测试、编辑、删除；
+  - 通过 `settings.section` 注册 Settings → Agents 页面（id `agents`，order 25）：统一列出所有本地定义（含包默认值种入的 Agent），不显示内置/外部分类，不提供启用开关，也不列出 DSH Native；所有 Agent 都支持添加、编辑、删除；
+  - v0.1.2 在页面顶部提供“开始使用”引导：Host 加载状态、可用 Agent、连接测试状态、新建会话入口；Host 未加载时映射为完整重启提示；引导可通过 localStorage 收起/重新打开；
+  - 所有 Agent 行都有行级 Test connection、Edit、Remove；保存前区分元数据编辑与运行相关编辑，并提示后者可能中断会话；删除种子默认值不会自动重建；
+  - 初始化完成标准是用户在引导的“新建会话”入口打开新会话、选择外部 Agent 并收到第一条回复；
   - 插件卸载后原生控件恢复；
   - Settings 文案使用 `ctx.locale`（zh/en），product RPC 由 Host catalog 提供；UI 只展示和提交定义，不直接写 profile。
 
@@ -166,7 +172,7 @@ ACP 适配器目前声明 `session`、`modes`、`modelCatalog`、`approvalBridge
 
 这说明 DevEco Code 的 ACP 基本协议和模式目录与当前适配器匹配；原始探测没有覆盖 `session/prompt`。后续本机 DSH 手工联调验证了 `session/prompt`、模型/思考档位和长对话处理；权限请求与 `session/load` 恢复仍需单独回归。
 
-## 产品层选择与 v0.1.1 实现
+## 产品层选择与 v0.1.2 实现
 
 DSH 的 preset 是原生插件组合，运行时没有进入 preset 一等概念；外部 Agent 仍然通过 LLM provider seam 接入。设计空间有三个候选：
 
@@ -174,7 +180,7 @@ DSH 的 preset 是原生插件组合，运行时没有进入 preset 一等概念
 2. 一个 mode/agent 适配层，将选中模式绑定到外部运行时的 provider 路由；
 3. 在 DSH 的 LLM/驱动 seam 上注册外部运行时的适配器（社区已有实践），再由模式选择路由。
 
-v0.1.1 选择第 3 条，并在其上增加通用 catalog、可逆 UI 覆盖和 Settings 管理页：
+v0.1.2 选择第 3 条，并在其上增加通用 catalog、可逆 UI 覆盖和 Settings 管理页：
 
 - `dsh-agent-catalog` 把 AgentDefinition 的模式映射成 provider 路由，模式切换保留同一个 runtime session；因此现有子代理/团队工具仍可按 provider/model 选择某个 Agent 模式；
 - `dsh-agent-mode` 通过 `/dsh-agents` RPC 获取 AgentView/ModeView，而不是解析 provider 前缀；它在 Settings 注册 Agents 管理页，用户添加的 ACP Agent 经 catalog 探测后进入同一目录；
@@ -191,8 +197,8 @@ v0.1.1 选择第 3 条，并在其上增加通用 catalog、可逆 UI 覆盖和 
 
 ## 下一步顺序
 
-1. 在真实 DSH 中验证 v0.1.1 合并后的单 bundle（`subbundles.json` + patch 数组只产生一个 Plugins 卡片）、Settings → Agents 页面、`/dsh-agents` RPC、`configEditor` 保存、动态 provider 路由和现有 DevEco 会话兼容性。
-2. 补非 ACP 协议 backend、本地 Agent 的密钥/环境变量/图标编辑，以及 Agent 包提供条目的升级/覆盖策略。
+1. 在真实 DSH 中验收 v0.1.2 合并后的单 bundle（`subbundles.json` + patch 数组只产生一个 Plugins 卡片）以及“安装 → 重启 → 初始化引导 → Test connection → 新会话 → 第一条回复”的完整流程。
+2. 补非 ACP 协议 backend、Agent 的密钥/环境变量/图标编辑，以及包默认 Agent 的恢复/升级策略。
 3. 补 `session/load` 恢复、历史交接、子代理预设/Agent Teams 工具桥。
 4. 实现 HarmonyOS 能力包的 MCP/Skills/检查工具，并验证原生模式和外部模式共用。
 5. 处理 icon/详情页/插件市场发布等显示与分发元数据。

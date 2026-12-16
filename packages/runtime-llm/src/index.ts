@@ -81,7 +81,7 @@ export interface AgentRuntimeLlmAdapterOptions {
 
 interface RouteEntry {
   readonly provider: string
-  readonly displayName: string
+  displayName: string
   readonly mode?: string
   models: RuntimeLlmModel[]
   prepared: boolean
@@ -227,6 +227,21 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
 
   override providerInfo(provider: string): { id: string; name: string } {
     return { id: provider, name: this.requireRoute(provider).displayName }
+  }
+
+  /**
+   * Refresh one route's display metadata without recreating this adapter or
+   * its runtime sessions. Used when an Agent's display name changes while the
+   * route ids and runtime stay unchanged.
+   */
+  updateRouteDisplay(provider: string, displayName: string, fallbackModelName?: string): void {
+    const route = this.routes.get(provider)
+    if (route === undefined) return
+    route.displayName = displayName
+    if (fallbackModelName !== undefined) {
+      route.models = route.models.map((model) =>
+        model.runtimeModelId === null ? { ...model, name: fallbackModelName } : model)
+    }
   }
 
   /** A failed prompt may already have reached the external agent; never retry blindly. */

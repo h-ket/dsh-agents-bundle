@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.1.2] - 2026-12-16
+
+本版本聚焦“从安装插件到开始使用”的初始化流程、Agent 就绪检查，以及所有 Agent 同权编辑/删除。
+
+### 新增
+
+- Settings → Agents 顶部新增“开始使用”引导：显示 Host 连接、可用 Agent、连接测试状态，并提供“新建会话”入口；引导可收起，并通过“快速开始”重新打开。Host 尚未加载时显示完整重启 DSH 的提示，而不是直接暴露 HTTP 405。
+- 所有 Agent 行都支持 **Test connection**（包括 `agent-deveco` 子 bundle 提供的 DevEco Code），探测失败后可以直接重试。
+- 探测增加超时和取消：Host 配置 `probeTimeoutMs`（默认 `30000`），RPC 区分 `probe-timeout` 与 `probe-cancelled`；超时/取消不等待外部 CLI 配合即返回调用方；Windows 下关闭探测会终止 CLI 进程树，修复取消后重新测试卡住的问题；CLI 不存在时给出可读错误。
+- Agent 包提供的默认定义第一次加载时种入本地 `customAgents` 定义表，`seededDefaults` 记录已处理 id；之后所有 Agent 完全同权，均可在 Settings → Agents 直接编辑和删除。
+- 新增 **Restore package defaults / 恢复包默认 Agent**：重新添加被删除的包默认 Agent，不覆盖仍存在的 Agent；要重置已修改的默认定义，可先删除再恢复。`restoreDefaults` RPC 与工具栏入口已接通。
+- 引导中的“新建会话”按钮在 DSH `uiWorkspace` 可用时直接调用 `startSession()`；初始化完成标准为在新会话中选择外部 Agent 并收到第一条回复。
+- 新增 Host 种入/生命周期/探测测试与客户端草稿、错误映射、生命周期测试；总测试数 47。
+
+### 行为变化
+
+- 修改 name、description、defaultModeId 等元数据不再卸载或重建 Agent runtime，也不会关闭现有 ACP 会话；Provider 显示名和 fallback model 名会原地刷新。
+- 只有 protocol、launch、modes、capabilities、version、metadata、contextWindow、discoverModels 等运行相关字段变化时才重建 Agent，并在保存前提示现有会话可能中断。
+- 探测失败不再作为永久状态保留：行级或编辑表单中的 Test connection 可随时重试。
+- 包提供的 Agent 不再有“只读模板”特殊通道；编辑或删除种入后的 DevEco Code 与本地添加的 Agent 行为一致，`agent-deveco` 子 bundle 卸载后已种入的 Agent 定义仍作为本地定义存在。
+
+### 已知限制
+
+- Settings 暂不编辑环境变量、密钥、图标和 shell；已有 launch 字段在编辑和探测时保留。
+- 初始化引导的“完成”以用户收到第一条回复为准，页面不会自动检测该回复；步骤状态只在当前页面生命周期和本地隐藏状态中维护。
+- 删除种入后的包默认 Agent 不会自动恢复；可通过 **Restore package defaults / 恢复包默认 Agent** 手动恢复缺失的包默认 Agent，已有/已编辑的 Agent 不会被覆盖。
+- Agent 仍仅支持 ACP；密钥管理留待后续版本。
+
 ## [0.1.1] - 2026-12-16
 
 本版本把 v0.1 的 DevEco 单例原型重构为**接口驱动的 Agent catalog**，并加入 Settings Agent 管理页和本地添加 ACP Agent 能力。开发期核心与 DevEco 保持独立 bundle；默认发布 staging 把两者组合为单一 `dsh-agents-bundle`，内部保留显式的 `core` / `agent-deveco` 子 bundle 分界。
