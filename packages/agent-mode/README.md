@@ -13,13 +13,15 @@ The client plugin reads Agent/Mode metadata from the Host `/dsh-agents` RPC chan
 - `conversation.session.header.actions` / id `agent-preset` (priority `-1`): hides the shipped header preset label;
 - `settings.section` / id `agents` (order 25): Settings → Agents page.
 
-The Agent menu contains DSH Native, Agents provided by installed Agent packages, and locally added ACP agents. DSH Native uses DSH presets as its modes; external agents use modes from the catalog. Provider ownership comes from catalog metadata, never from a provider-name prefix. Models are grouped by provider, with any `provider/` prefix removed from row and trigger labels.
+The Agent menu contains DSH Native, seeded package-default Agents, and locally added ACP agents. DSH Native uses DSH presets as its modes; external agents use modes from the catalog. Provider ownership comes from catalog metadata, never from a provider-name prefix. Models are grouped by provider, with any `provider/` prefix removed from row and trigger labels.
 
 The custom Model menu keeps the shipped two-level structure: trigger shows the model and current effort, the root has Model and Effort rows, and each drills into its own list.
 
 ## Agent management page
 
-Settings → Agents lists Agents provided by installed packages and locally added Agents in one list. There is no built-in/external label and no enable/disable switch. DSH Native is not shown on this page. Local agents can be added, tested, edited, and removed; package-provided agents follow their bundle lifecycle. In the merged release bundle, DevEco Code is part of the `agent-deveco` sub-bundle and is removed only with the whole `DSH Agents` bundle. The form edits name, description, ACP launch command/arguments, working directory and discovered modes. “Test connection” asks the Host to open a temporary ACP session and return modes/models; saving without a test probes automatically. Existing launch environment and shell fields are preserved but are not editable in v0.1.1.
+Settings → Agents lists all stored Agents in one list: defaults seeded from installed Agent packages and manually added Agents. There is no built-in/external label and no enable/disable switch. DSH Native is not shown on this page. Every Agent—including seeded DevEco Code—can be tested, edited, and removed directly. Package defaults are seeded into the local definition table once; after deletion they are not recreated while their package remains installed. The toolbar’s “Restore package defaults” action re-adds missing package-default Agents without overwriting existing or edited Agents; delete an edited default first to reset it. The form edits name, description, ACP launch command/arguments, working directory and discovered modes. “Test connection” asks the Host to open a temporary ACP session and return modes/models; saving without a test probes automatically. Every Agent row exposes Test connection, Edit, and Remove. Existing launch environment and shell fields are preserved on edit, but are not editable in v0.1.2.
+
+At the top of the page, a “Get started” guide walks through Host readiness, available Agents, connection testing, and starting a new chat. It can be hidden and reopened via “Quick start”; the hidden state is stored in browser localStorage. When the Host is not loaded (for example after only reloading the client), the guide displays a full-restart instruction instead of the raw HTTP 405. The “New chat” action calls DSH `uiWorkspace.startSession()` when available and otherwise points to the sidebar button. Initialization is complete when the user selects an external Agent in a new session and receives the first reply.
 
 The page uses DSH's `settings.section` slot, `ctx.locale` (zh/en), and theme tokens. All writes go through the Host catalog RPC; the client never edits the profile directly. The management RPC is owner-only.
 
@@ -31,13 +33,15 @@ The Agent is fixed after the first turn. DSH Native also locks its Mode/Preset a
 
 Within a session, switching Agent or Mode reuses the last model and reasoning effort selected for the target Agent when the target model supports it; otherwise the target model's default effort is used. New sessions still follow DSH's current default model/effort.
 
+Display metadata edits (name, description, defaultModeId) update the live catalog and refresh provider/model labels without restarting the runtime. Runtime-affecting edits (command, arguments, cwd, modes, env/shell, context window, discoverModels) rebuild the Agent; saving such an edit asks for confirmation because active sessions may be interrupted. Deleting a seeded default is a normal Agent removal and does not depend on the package lifecycle.
+
 The controls measure the composer row and collapse in this order when space runs out: **Model first**, then **Mode**, finally **Agent**. Accessibility names stay on the controls.
 
 ## Limitations
 
-- Agents are ACP-only in v0.1.1; environment variables, secrets, icons and shell selection are not editable from Settings.
-- Package-provided agents cannot be edited or removed from Settings; in the merged release, DevEco is removed only by uninstalling the entire `DSH Agents` bundle. Add a local Agent if a different command is needed.
-- Editing or removing an active local agent closes that agent's existing ACP sessions.
+- Agents are ACP-only in v0.1.2; environment variables, secrets, icons and shell selection are not editable from Settings.
+- Deleting a seeded package default is persistent until “Restore package defaults” is invoked; restore only adds missing definitions and does not overwrite existing ones.
+- Runtime-affecting edits or removal of an active Agent close that Agent's existing ACP sessions; metadata-only edits do not.
 - The custom Model menu is an overlay, not the shipped model component; it does not reproduce the shipped search field. `/model` remains the shipped command.
 - Agent locking is UI-level only; other model-selection surfaces can still switch providers across Agents.
 - The new Settings page is localized zh/en; older composer chip labels remain English.

@@ -16,6 +16,55 @@ function quoteCmd(value: string): string {
   return `"${value.replace(/"/g, '\\"')}"`
 }
 
+/**
+ * Terminate the spawned ACP CLI and, on Windows, the cmd.exe child tree.
+ * Killing only cmd.exe can leave the real CLI process alive and keep an
+ * in-flight handshake pending forever after a cancelled probe.
+ */
+function terminateProcessTree(child: ChildProcessWithoutNullStreams): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
+  if (process.platform !== 'win32' || child.pid === undefined) {
+    try {
+      child.kill()
+    } catch {
+      // The process may already be gone.
+    }
+    return Promise.resolve()
+  }
+  return new Promise((resolve) => {
+    let killer
+    try {
+      killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      })
+    } catch {
+      try {
+        child.kill()
+      } catch {
+        // The process may already be gone.
+      }
+      resolve()
+      return
+    }
+    let settled = false
+    const settle = () => {
+      if (settled) return
+      settled = true
+      resolve()
+    }
+    killer.once('error', () => {
+      try {
+        child.kill()
+      } catch {
+        // The process may already be gone.
+      }
+      settle()
+    })
+    killer.once('exit', settle)
+  })
+}
+
 /** A connection source for an ACP client. */
 export interface AcpTransport {
   connect(client: ClientApp): ClientConnection | Promise<ClientConnection>
@@ -91,7 +140,7 @@ export class StdioAcpTransport implements AcpTransport {
       try {
         child.stdin.end()
       } catch {}
-      if (child.exitCode === null) child.kill()
+      void terminateProcessTree(child)
     })
     return connection
   }
@@ -107,6 +156,6 @@ export class StdioAcpTransport implements AcpTransport {
     try {
       child.stdin.end()
     } catch {}
-    if (child.exitCode === null) child.kill()
+    await terminateProcessTree(child)
   }
 }

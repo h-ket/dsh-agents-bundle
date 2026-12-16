@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-agent'
-import type {} from '@deepseek-ai/dsh-llm'
+import type { AdapterRegistrationHandle } from '@deepseek-ai/dsh-llm'
 import type {
   ActiveAgentBackend,
   AgentBackend,
@@ -43,15 +43,17 @@ interface ConfigEditorLike {
 }
 
 interface ActiveEntry {
-  readonly definition: AgentDefinition
+  definition: AgentDefinition
   readonly fingerprint: string
   readonly backend: ActiveAgentBackend
   readonly unregisterRuntime: () => void
-  readonly unregisterLlm: () => void
+  readonly unregisterLlm: AdapterRegistrationHandle
 }
 
 export interface AgentCatalogPluginConfig {
   readonly customAgents: unknown
+  readonly seededDefaults?: unknown
+  readonly probeTimeoutMs?: number
 }
 
 interface RpcPeerLike {
@@ -67,6 +69,12 @@ function readField<T>(field: unknown): T | undefined {
     return (field as { get(): T }).get()
   }
   return field as T | undefined
+}
+
+function readStringSet(field: unknown): Set<string> {
+  const raw = readField<unknown>(field)
+  if (!Array.isArray(raw)) return new Set()
+  return new Set(raw.filter((entry): entry is string => typeof entry === 'string'))
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -282,8 +290,23 @@ function normalizeAgent(
   }
 }
 
-function fingerprintOf(definition: AgentDefinition): string {
-  return JSON.stringify(definition)
+/**
+ * Only these fields affect the runtime, adapter routes, or provider behavior.
+ * Display-name, description, and default-mode changes update the live view
+ * without unloading the Agent and closing its ACP sessions.
+ */
+function activationFingerprintOf(definition: AgentDefinition): string {
+  return JSON.stringify({
+    id: definition.id,
+    protocol: definition.protocol,
+    launch: definition.launch,
+    modes: definition.modes,
+    capabilities: definition.capabilities,
+    version: definition.version,
+    metadata: definition.metadata,
+    modelContextWindow: definition.modelContextWindow,
+    discoverModels: definition.discoverModels,
+  })
 }
 
 function configOf(definition: AgentDefinition): Record<string, unknown> {
@@ -333,6 +356,8 @@ export class AgentCatalogService extends Service {
 
   static Config = z.object({
     customAgents: z.array(z.any()).default([]).volatile(),
+    seededDefaults: z.array(z.string()).default([]).volatile(),
+    probeTimeoutMs: z.number().default(30_000),
   })
 
   private readonly templates = new Map<string, AgentDefinition>()
@@ -341,6 +366,8 @@ export class AgentCatalogService extends Service {
   private readonly errors = new Map<string, string>()
   private customRaw: unknown[] = []
   private customDefinitions: AgentDefinition[] = []
+  private seededDefaults = new Set<string>()
+  private readonly probeTimeoutMs: number
   private queue: Promise<void> = Promise.resolve()
   private disposed = false
 
@@ -349,8 +376,14 @@ export class AgentCatalogService extends Service {
     private readonly config: AgentCatalogPluginConfig,
   ) {
     super(ownerContext, 'agentCatalog')
+    const probeTimeout = readField<number>(config.probeTimeoutMs) ?? 30_000
+    if (!Number.isFinite(probeTimeout) || probeTimeout <= 0) {
+      throw new AgentCatalogError('invalid-config', 'probeTimeoutMs must be a positive number')
+    }
+    this.probeTimeoutMs = probeTimeout
     this.registerBackendInternal(acpAgentBackend, false)
     this.customRaw = [...(readField<readonly unknown[]>(config.customAgents) ?? [])]
+    this.seededDefaults = readStringSet(config.seededDefaults)
     this.reloadCustomDefinitions()
     this.ownerContext.effect(() => () => this.disposeAll(), 'agent-catalog: active agents')
     this.ownerContext.effect(
@@ -358,6 +391,7 @@ export class AgentCatalogService extends Service {
         on(name: string, listener: () => void): () => void
       }).on('loader/volatile-update', () => {
         this.customRaw = [...(readField<readonly unknown[]>(this.config.customAgents) ?? [])]
+        this.seededDefaults = readStringSet(this.config.seededDefaults)
         this.reloadCustomDefinitions()
         this.scheduleReconcile()
       }),
@@ -451,7 +485,7 @@ export class AgentCatalogService extends Service {
    */
   registerTemplate(template: AgentTemplate): () => void {
     const defined = normalizeAgent(template)
-    if (this.templates.has(defined.id) || this.customDefinitions.some((entry) => entry.id === defined.id)) {
+    if (this.templates.has(defined.id)) {
       throw new AgentCatalogError('invalid-agent', `agent id "${defined.id}" is already registered`)
     }
     this.templates.set(defined.id, defined)
@@ -472,7 +506,7 @@ export class AgentCatalogService extends Service {
           ? this.customDefinitions.find((entry) => entry.id === raw.id)
           : undefined
         const definition = normalizeAgent(raw, previous)
-        if (this.templates.has(definition.id) || seen.has(definition.id)) continue
+        if (seen.has(definition.id)) continue
         seen.add(definition.id)
         definitions.push(definition)
       } catch {
@@ -485,14 +519,14 @@ export class AgentCatalogService extends Service {
   private desiredDefinitions(): AgentDefinition[] {
     const desired: AgentDefinition[] = []
     const seen = new Set<string>()
-    for (const definition of this.templates.values()) {
+    for (const definition of this.customDefinitions) {
       if (seen.has(definition.id)) continue
       seen.add(definition.id)
       desired.push(definition)
     }
-    for (const definition of this.customDefinitions) {
-      if (seen.has(definition.id)) continue
-      seen.add(definition.id)
+    for (const [id, definition] of this.templates) {
+      if (seen.has(id) || this.seededDefaults.has(id)) continue
+      seen.add(id)
       desired.push(definition)
     }
     return desired
@@ -518,14 +552,70 @@ export class AgentCatalogService extends Service {
     await this.queue
   }
 
+  /**
+   * Package-provided Agent defaults are seeded into the local definition list
+   * once. After that, the Agent is an ordinary local definition: editing and
+   * deleting it behave like any user-added Agent. An id stays in
+   * `seededDefaults` after deletion so a still-installed package does not
+   * silently recreate it.
+   */
+  private async seedTemplateDefaults(): Promise<void> {
+    if (this.disposed) return
+    const nextSeeded = new Set(this.seededDefaults)
+    const definitionsToSeed: AgentDefinition[] = []
+    for (const [id, template] of this.templates) {
+      if (nextSeeded.has(id)) continue
+      nextSeeded.add(id)
+      if (!this.customDefinitions.some((entry) => entry.id === id)) {
+        definitionsToSeed.push(template)
+      }
+    }
+    if (nextSeeded.size === this.seededDefaults.size) return
+    const entry = (this.ownerContext.fiber as unknown as { entry?: unknown }).entry
+    const editor = this.ownerContext.get('configEditor' as never) as ConfigEditorLike | undefined
+    if (entry === undefined || editor === undefined) return
+    const nextCustom = [...this.customRaw]
+    for (const definition of definitionsToSeed) nextCustom.push(configOf(definition))
+    try {
+      await editor.edit(entry, (current) => ({
+        ...current,
+        customAgents: nextCustom,
+        seededDefaults: [...nextSeeded],
+      }))
+    } catch {
+      return
+    }
+    this.customRaw = nextCustom
+    this.seededDefaults = nextSeeded
+    this.reloadCustomDefinitions()
+  }
+
+  private needsDefaultSeeding(): boolean {
+    for (const id of this.templates.keys()) {
+      if (!this.seededDefaults.has(id)) return true
+    }
+    return false
+  }
+
   private async reconcile(): Promise<void> {
+    await this.seedTemplateDefaults()
     const desired = this.desiredDefinitions()
     const desiredById = new Map(desired.map((entry) => [entry.id, entry]))
 
     for (const [id, entry] of [...this.active]) {
       const next = desiredById.get(id)
-      if (next !== undefined && entry.fingerprint === fingerprintOf(next)) {
-        continue
+      if (next !== undefined && entry.fingerprint === activationFingerprintOf(next)) {
+        try {
+          if (entry.definition.name !== next.name && entry.backend.refreshDefinition !== undefined) {
+            await entry.backend.refreshDefinition(next)
+            entry.unregisterLlm.replace(next.modes.map((mode) => mode.providerId))
+          }
+          entry.definition = next
+          continue
+        } catch {
+          // Refreshing display metadata must not break an active Agent; fall
+          // through and rebuild it if the refresh itself failed.
+        }
       }
       this.errors.delete(id)
       this.active.delete(id)
@@ -540,7 +630,7 @@ export class AgentCatalogService extends Service {
         continue
       }
       let candidate: ActiveAgentBackend | undefined
-      let unregisterLlm: (() => void) | undefined
+      let unregisterLlm: AdapterRegistrationHandle | undefined
       let unregisterRuntime: (() => void) | undefined
       try {
         candidate = await backend.activate(definition, this.backendContext())
@@ -561,7 +651,7 @@ export class AgentCatalogService extends Service {
         this.errors.delete(definition.id)
         this.active.set(definition.id, {
           definition,
-          fingerprint: fingerprintOf(definition),
+          fingerprint: activationFingerprintOf(definition),
           backend: candidate,
           unregisterRuntime,
           unregisterLlm,
@@ -589,13 +679,12 @@ export class AgentCatalogService extends Service {
   }
 
   /** Resolve the view for one active or configured agent. */
-  private viewOf(definition: AgentDefinition, editable: boolean): AgentView {
+  private viewOf(definition: AgentDefinition): AgentView {
     const error = this.errors.get(definition.id)
     return {
       id: definition.id,
       name: definition.name,
       ...(definition.description === undefined ? {} : { description: definition.description }),
-      editable,
       protocol: definition.protocol,
       ...(error === undefined ? {} : { error }),
       modes: modeViews(definition.modes),
@@ -604,32 +693,90 @@ export class AgentCatalogService extends Service {
       launch: definition.launch,
       ...(definition.capabilities === undefined ? {} : { capabilities: definition.capabilities }),
       ...(definition.version === undefined ? {} : { version: definition.version }),
+      ...(definition.metadata === undefined ? {} : { metadata: definition.metadata }),
       ...(definition.modelContextWindow === undefined ? {} : { contextWindow: definition.modelContextWindow }),
       ...(definition.discoverModels === undefined ? {} : { discoverModels: definition.discoverModels }),
     }
   }
 
-  /** List all built-in and custom agents after pending activation settles. */
+  /** List all effective agents after pending seeding and activation settle. */
   async list(): Promise<AgentView[]> {
     await this.idle()
+    if (this.needsDefaultSeeding()) await this.scheduleReconcile()
     const views: AgentView[] = []
-    for (const definition of this.templates.values()) {
-      views.push(this.viewOf(definition, false))
-    }
     for (const definition of this.customDefinitions) {
-      views.push(this.viewOf(definition, true))
+      views.push(this.viewOf(definition))
+    }
+    for (const [id, definition] of this.templates) {
+      if (this.seededDefaults.has(id) || this.customDefinitions.some((entry) => entry.id === id)) continue
+      views.push(this.viewOf(definition))
     }
     return views
+  }
+
+  private probeWithTimeout(
+    definition: AgentDefinition,
+    signal: AbortSignal,
+  ): Promise<AgentBackendProbeResult> {
+    const backend = this.backends.get(definition.protocol)
+    if (backend === undefined) {
+      return Promise.reject(
+        new AgentCatalogError('unsupported-protocol', `protocol backend "${definition.protocol}" is not registered`),
+      )
+    }
+    const controller = new AbortController()
+    return new Promise<AgentBackendProbeResult>((resolve, reject) => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const cleanup = () => {
+        if (timer !== undefined) clearTimeout(timer)
+        timer = undefined
+        signal.removeEventListener('abort', onAbortSignal)
+      }
+      const finish = (outcome: { readonly value: AgentBackendProbeResult } | { readonly error: unknown }) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        if ('error' in outcome) reject(outcome.error)
+        else resolve(outcome.value)
+      }
+      const onAbortSignal = () => {
+        controller.abort()
+        finish({ error: new AgentCatalogError('probe-cancelled', 'Connection test was cancelled') })
+      }
+      timer = setTimeout(() => {
+        controller.abort()
+        finish({ error: new AgentCatalogError('probe-timeout', 'Connection test timed out') })
+      }, this.probeTimeoutMs)
+      if (signal.aborted) {
+        onAbortSignal()
+        return
+      }
+      signal.addEventListener('abort', onAbortSignal, { once: true })
+      let attempt: Promise<AgentBackendProbeResult>
+      try {
+        attempt = Promise.resolve(backend.probe(definition, controller.signal))
+      } catch (error) {
+        finish({ error })
+        return
+      }
+      attempt.then(
+        (value) => finish({ value }),
+        (error) => {
+          if (signal.aborted) {
+            finish({ error: new AgentCatalogError('probe-cancelled', 'Connection test was cancelled', { cause: error }) })
+          } else {
+            finish({ error })
+          }
+        },
+      )
+    })
   }
 
   /** Probe a draft through its protocol backend without persisting it. */
   async probe(draft: unknown, signal: AbortSignal): Promise<AgentProbeResult> {
     const definition = normalizeAgent(asRecord(draft, 'draft'))
-    const backend = this.backends.get(definition.protocol)
-    if (backend === undefined) {
-      throw new AgentCatalogError('unsupported-protocol', `protocol backend "${definition.protocol}" is not registered`)
-    }
-    const result: AgentBackendProbeResult = await backend.probe(definition, signal)
+    const result = await this.probeWithTimeout(definition, signal)
     return {
       modes: assignProviderIds(definition.id, result.modes, definition.modes),
       models: result.models,
@@ -639,9 +786,6 @@ export class AgentCatalogService extends Service {
   private validateIdentifier(definition: AgentDefinition): void {
     if (definition.id === RESERVED_NATIVE_AGENT_ID) {
       throw new AgentCatalogError('invalid-agent', `agent id "${definition.id}" is reserved`)
-    }
-    if (this.templates.has(definition.id)) {
-      throw new AgentCatalogError('invalid-agent', `agent id "${definition.id}" belongs to a built-in template`)
     }
   }
 
@@ -696,19 +840,13 @@ export class AgentCatalogService extends Service {
     if (idValue === RESERVED_NATIVE_AGENT_ID) {
       throw new AgentCatalogError('invalid-agent', `agent id "${idValue}" is reserved`)
     }
-    if (this.templates.has(idValue)) {
-      throw new AgentCatalogError('invalid-agent', `agent id "${idValue}" belongs to a built-in template`)
-    }
     const previous = this.customDefinitions.find((entry) => entry.id === idValue)
+      ?? this.templates.get(idValue)
     let definition = normalizeAgent(input, previous)
     this.validateIdentifier(definition)
     if (definition.modes.length === 0 || input.modes === undefined
       || (Array.isArray(input.modes) && input.modes.length === 0)) {
-      const backend = this.backends.get(definition.protocol)
-      if (backend === undefined) {
-        throw new AgentCatalogError('unsupported-protocol', `protocol backend "${definition.protocol}" is not registered`)
-      }
-      const discovered = await backend.probe(definition, signal)
+      const discovered = await this.probeWithTimeout(definition, signal)
       const modes = assignProviderIds(definition.id, discovered.modes, previous?.modes ?? [])
       definition = {
         ...definition,
@@ -730,15 +868,23 @@ export class AgentCatalogService extends Service {
         'Agent configuration cannot be saved in this profile (configEditor is unavailable).',
       )
     }
-    await editor.edit(entry, (current) => ({ ...current, customAgents: next }))
+    const nextSeeded = new Set(this.seededDefaults)
+    if (this.templates.has(definition.id)) nextSeeded.add(definition.id)
+    const seededChanged = nextSeeded.size !== this.seededDefaults.size
+    await editor.edit(entry, (current) => ({
+      ...current,
+      customAgents: next,
+      ...(seededChanged ? { seededDefaults: [...nextSeeded] } : {}),
+    }))
     this.customRaw = next
+    this.seededDefaults = nextSeeded
     this.reloadCustomDefinitions()
     await this.scheduleReconcile()
     const saved = this.customDefinitions.find((candidate) => candidate.id === definition.id)
     if (saved === undefined) {
       throw new AgentCatalogError('internal', `saved agent "${definition.id}" could not be reloaded`)
     }
-    return this.viewOf(saved, true)
+    return this.viewOf(saved)
   }
 
   private withCustomWith(definition: AgentDefinition): unknown[] {
@@ -758,18 +904,20 @@ export class AgentCatalogService extends Service {
     return next
   }
 
-  /** Remove one custom agent definition. Built-in agents are read-only. */
+  /** Remove one Agent definition, including a seeded package default. */
   async remove(id: string): Promise<void> {
     if (id === RESERVED_NATIVE_AGENT_ID) {
       throw new AgentCatalogError('invalid-agent', `agent id "${id}" is reserved`)
     }
-    if (this.templates.has(id)) {
-      throw new AgentCatalogError('invalid-agent', `agent "${id}" is a built-in template and cannot be removed`)
-    }
-    if (!this.customDefinitions.some((entry) => entry.id === id)) {
+    const isTemplate = this.templates.has(id)
+    const isCustom = this.customDefinitions.some((entry) => entry.id === id)
+    if (!isCustom && !(isTemplate && !this.seededDefaults.has(id))) {
       throw new AgentCatalogError('unknown-agent', `agent "${id}" was not found`)
     }
     const next = this.customRaw.filter((raw) => !(isRecord(raw) && raw.id === id))
+    const nextSeeded = new Set(this.seededDefaults)
+    if (isTemplate) nextSeeded.add(id)
+    const seededChanged = nextSeeded.size !== this.seededDefaults.size
     const entry = (this.ownerContext.fiber as unknown as { entry?: unknown }).entry
     const editor = this.ownerContext.get('configEditor' as never) as ConfigEditorLike | undefined
     if (entry === undefined || editor === undefined) {
@@ -778,10 +926,54 @@ export class AgentCatalogService extends Service {
         'Agent configuration cannot be saved in this profile (configEditor is unavailable).',
       )
     }
-    await editor.edit(entry, (current) => ({ ...current, customAgents: next }))
+    await editor.edit(entry, (current) => ({
+      ...current,
+      customAgents: next,
+      ...(seededChanged ? { seededDefaults: [...nextSeeded] } : {}),
+    }))
     this.customRaw = next
+    this.seededDefaults = nextSeeded
     this.reloadCustomDefinitions()
     await this.scheduleReconcile()
+  }
+
+  /**
+   * Re-add missing package-default Agents. Existing stored definitions
+   * (including edited ones) are left untouched; deleting an edited default
+   * first and then restoring gives a fresh copy of the package default.
+   */
+  async restoreDefaults(): Promise<string[]> {
+    if (this.templates.size === 0) return []
+    const existing = new Set(this.customDefinitions.map((definition) => definition.id))
+    const nextCustom = [...this.customRaw]
+    const nextSeeded = new Set(this.seededDefaults)
+    const restored: string[] = []
+    for (const [id, template] of this.templates) {
+      nextSeeded.add(id)
+      if (existing.has(id)) continue
+      nextCustom.push(configOf(template))
+      restored.push(id)
+    }
+    const seededChanged = nextSeeded.size !== this.seededDefaults.size
+    if (restored.length === 0 && !seededChanged) return []
+    const entry = (this.ownerContext.fiber as unknown as { entry?: unknown }).entry
+    const editor = this.ownerContext.get('configEditor' as never) as ConfigEditorLike | undefined
+    if (entry === undefined || editor === undefined) {
+      throw new AgentCatalogError(
+        'config-unavailable',
+        'Agent configuration cannot be saved in this profile (configEditor is unavailable).',
+      )
+    }
+    await editor.edit(entry, (current) => ({
+      ...current,
+      customAgents: nextCustom,
+      seededDefaults: [...nextSeeded],
+    }))
+    this.customRaw = nextCustom
+    this.seededDefaults = nextSeeded
+    this.reloadCustomDefinitions()
+    await this.scheduleReconcile()
+    return restored
   }
 
   private async handleRpc(
@@ -814,6 +1006,9 @@ export class AgentCatalogService extends Service {
         const id = asString(asRecord(payload, 'payload').id, 'id')
         await this.remove(id)
         return { ok: true, value: { removed: id } }
+      }
+      if (endpoint === 'restoreDefaults') {
+        return { ok: true, value: { restored: await this.restoreDefaults() } }
       }
       return {
         ok: false,

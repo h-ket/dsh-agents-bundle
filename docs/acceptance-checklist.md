@@ -1,12 +1,12 @@
-# DSH Agents v0.1.1 验收清单
+# DSH Agents v0.1.2 验收清单
 
-当前安装包：单一 release `dist/local/dsh-agents-bundle`（`0.1.1`），顶层 patch 由 `subbundles/core` 和 `subbundles/agent-deveco` 组成。开发期可用 `--split` 生成独立 bundle。
+当前安装包：单一 release `dist/local/dsh-agents-bundle`（`0.1.2`），顶层 patch 由 `subbundles/core` 和 `subbundles/agent-deveco` 组成。开发期可用 `--split` 生成独立 bundle。
 
-本版本增加了通用 Agent catalog、Settings Agents 管理页和本地添加 ACP Agent 能力。开发期按独立 bundle 维护，发布期合并为一个 DSH bundle 并保留显式子 bundle 边界；Agent 管理没有内置/外部分类，也没有启用开关。
+本版本在 v0.1.1 基础上补齐“从安装插件到收到第一条回复”的初始化流程、所有 Agent 的 Test connection、包默认定义首次种入本地定义表、手动恢复包默认 Agent、探测超时/取消和元数据编辑不中断会话。开发期按独立 bundle 维护，发布期合并为一个 DSH bundle 并保留显式子 bundle 边界；Agent 管理没有内置/外部分类，也没有启用开关。
 
 ## 自动化基线
 
-- [ ] 运行 `node scripts/workspace.mjs verify`，当前基线为 **41 个测试通过**。
+- [ ] 运行 `node scripts/workspace.mjs verify`，当前基线为 **47 个测试通过**。
 - [ ] 运行 `node scripts/stage-local-bundle.mjs`，确认 `dist/local` 只有一个 `dsh-agents-bundle`，且存在 `subbundles.json`、`subbundles/core/bundle.json`、`subbundles/agent-deveco/bundle.json` 与对应 patch 文件。
 - [ ] 运行 `node scripts/stage-local-bundle.mjs --split` 时，才生成独立的 `dsh-agents-bundle` 和 `dsh-agent-deveco-bundle`；验收结束后重新运行默认 release staging。
 - [ ] 自动化不启动真实 DevEco CLI；真实会话、GUI 和审批仍需要在 DSH 里手工验收。
@@ -22,6 +22,16 @@
 - [ ] 客户端控制台没有 slot 注册、模块加载或 React 报错。
 - [ ] 首次打开 DevEco Code 模型列表时，CLI 登录状态正常，没有卡死或 401 错误。
 - [ ] Settings 导航里出现 **Agents** 页面，且没有重复的 Agent 管理入口。
+
+## 初始化端到端流程
+
+- [ ] 从“未安装/已移除本 bundle”开始，在 Plugins 添加 `dist/local/dsh-agents-bundle` 并启用。
+- [ ] 完整退出并重启 DSH；进入 Settings → Agents 后不再直接出现原始 405 错误；若刻意只刷新客户端，页面应出现“Host 尚未加载，请完整退出并重启 DSH”的可操作提示。
+- [ ] Settings → Agents 顶部显示“开始使用”引导，包含 Host、Agent、Test connection、开始使用四个步骤。
+- [ ] 在 DevEco Code 行点击 **Test connection**，结果成功并显示模式/模型数量；引导的连接测试步骤变为完成。
+- [ ] 点击引导中的 **New chat / 新建会话**（或侧边栏新建会话），在 composer 选择 DevEco Code、Mode、Model，发送一条消息并收到回复即完成初始化。
+- [ ] 点击“收起引导”后再点击 **Quick start / 快速开始**，引导重新出现。
+- [ ] 卸载/重新安装测试结束后，按默认 release staging 重新 stage，避免留下 split 模式的旧目录。
 
 ## UI 入口与格式
 
@@ -44,17 +54,24 @@
 
 ## Settings → Agents 管理页
 
-- [ ] 列表包含 `agent-deveco` 子 bundle 提供的 `DevEco Code` 和本地添加的 Agent；不显示 DSH Native。
+- [ ] 列表包含由 `agent-deveco` 默认定义种入的 `DevEco Code` 和本地添加的 Agent；不显示 DSH Native。
 - [ ] 页面没有“内置/自定义”分类标签，没有“已启用/已禁用”状态标签，也没有启用/禁用开关。
 - [ ] 页面没有 `transport failure ... HTTP 405` 加载错误；刷新后仍能列出 Agent。
+- [ ] 所有 Agent 行（包括 `DevEco Code`）都有 **Test connection**、**Edit** 和 **Remove** 按钮；没有只读行。
+- [ ] 在 DevEco Code 行点击 Test connection，结果在行内显示；再次点击可以重新测试。
+- [ ] 点击 DevEco Code 的 Edit，修改名称/描述并保存；Agent 菜单标签更新，原 provider id 保持稳定。
+- [ ] 点击 DevEco Code 的 Remove 后该行及 provider 路由消失；完整重启 DSH 后不会因为 `agent-deveco` 子 bundle 仍安装而自动重新出现。
+- [ ] 点击工具栏 **Restore package defaults / 恢复包默认 Agent**，DevEco Code 行重新出现且 provider 路由恢复；已有或已编辑的其他 Agent 保持不变。
+- [ ] 编辑 DevEco Code 后先 Remove，再 Restore package defaults，可恢复到包默认定义（名称、命令、模式和 provider id）。
 - [ ] 点击 **Add agent**，填写名称、`deveco`、参数 `acp`，点击 **Test connection** 能显示发现到的模式/模型数量。
 - [ ] 保存后本地 Agent 出现在 composer 的 Agent 菜单中，模型 provider 组也能看到。
 - [ ] 关闭 Settings、刷新页面，本地 Agent 仍然存在；完整重启 DSH 后仍然存在。
-- [ ] 编辑本地 Agent 的显示名称并保存，Agent 菜单标签更新。
+- [ ] 编辑 Agent 的显示名称/描述并保存，Agent 菜单标签更新；保存时不弹出重启确认；有活动会话时 ACP 会话不中断。
+- [ ] 只修改 Agent 的名称/描述/默认模式，不重建 runtime；修改命令、参数、cwd 或模式时才弹出“会话可能中断”确认，取消后不保存。
 - [ ] 删除本地 Agent 后，其 provider 路由、runtime 和 Agent 菜单入口消失。
 - [ ] 测试一个无效命令时，页面显示错误，不崩溃，也不影响现有 Agent。
-- [ ] 编辑/删除一个正在被使用的本地 Agent 前，确认页面提示会中断该 Agent 的会话。
-- [ ] 包提供的 `DevEco Code` 行没有编辑/删除按钮；整体卸载 `DSH Agents` bundle 后该行及其 provider 路由消失。
+- [ ] 编辑表单的 Test connection 在测试中可取消/超时并显示可读错误；取消后表单恢复可编辑。
+- [ ] 没有任何缺失的包默认 Agent 时再次 Restore package defaults，页面提示无需恢复且不改变现有 Agent。
 
 ## Model 与推理档位
 
@@ -97,10 +114,12 @@
 - Agent 锁定只作用于 UI；其他模型选择入口仍可能绕过。
 - Model 菜单没有原生搜索。
 - 本地 Agent 仅支持 ACP；Settings 暂不支持编辑环境变量、密钥、图标或 shell 选项。
-- Agent 管理页故意没有启用/禁用开关和内置/外部分类；发布包中 DevEco Code 随 `agent-deveco` 子 bundle 和整个 bundle 生命周期管理，本地 Agent 由添加/删除管理。
+- Agent 管理页故意没有启用/禁用开关和内置/外部分类；Agent 包默认定义只种入本地定义表一次，之后所有 Agent 由统一添加/编辑/删除管理。
 - release 固定包含 `core` 和 `agent-deveco` 子 bundle，不能单独卸载、安装或启停某个子 bundle；变更组合需要重新构建发布包。
-- `agent-deveco` 子 bundle 提供的 DevEco Code 在 Settings 中不能编辑或删除；需要改命令时本地添加一个 Agent，或修改源码后重新构建。
-- 编辑或删除正在使用的本地 Agent 会关闭该 Agent 的 ACP 会话。
+- 删除种入后的包默认 Agent 不会自动恢复；需要通过工具栏 **Restore package defaults / 恢复包默认 Agent** 手动恢复，恢复只补充缺失项，不覆盖已存在的定义。
+- 只有修改运行相关字段或删除正在使用的 Agent 会关闭该 Agent 的 ACP 会话；只改名称、描述、默认模式不关闭会话。
+- 探测有 30 秒默认超时（plugin config `probeTimeoutMs`）；初始化引导的“完成”由用户收到第一条回复判定，页面不自动检测回复。
+- 环境变量、密钥、图标和 shell 编辑不在 v0.1.2 范围内。
 - DSH 侧压缩对超过约 1M token 的外部会话仍可能尝试压缩并被 adapter 拒绝；DevEco 自身的压缩由 DevEco 负责。
 - DevEco reasoning 档位只在 ACP 提供 `thought_level` variants 时显示；目前元数据来自初始模型探测，未做逐模型探测。
 - DevEco 工具调用不会投影为 DSH 工具卡；Agent Teams 工具桥、会话恢复等仍未实现。
@@ -109,8 +128,8 @@
 ## 建议执行顺序
 
 1. 自动化基线。
-2. 安装/启动与 UI 入口；确认 Plugins 只有一个卡片且不显示子 bundle 分组。
-3. Agent/Mode/Model/推理档位交互；Settings Agents 的添加、测试、编辑、删除；确认无分类/启用标签。
-4. 多条消息、模式/模型切换、审批、本地 Agent 对话。
+2. 安装/启动与 UI 入口；完整走一遍初始化端到端流程。
+3. Agent/Mode/Model/推理档位交互；Settings Agents 的 Test、添加、编辑、删除以及 DevEco Code 直接编辑；确认无分类/启用标签。
+4. 多条消息、模式/模型切换、审批、Agent 对话；元数据编辑与运行字段编辑的区别。
 5. 可逆性禁用/启用及单 bundle 卸载。
 6. 最后再跑一次自动化并重新 stage。

@@ -82,7 +82,6 @@ test('contributes a DevEco template that activates as four provider routes', asy
 
     const views = await env.ctx.agentCatalog.list()
     assert.equal(views[0].id, 'deveco')
-    assert.equal(views[0].editable, false)
     assert.equal(views[0].error, undefined)
     assert.equal(views[0].defaultModeId, 'plan')
     assert.deepEqual(views[0].modes.map((mode) => mode.id), ['plan', 'build', 'ask', 'goal'])

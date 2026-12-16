@@ -15,8 +15,30 @@ window.__ModuleLoader__.load({
       nav: 'Agents',
       title: 'Agents',
       intro: 'Manage agents. Installed agent packages and locally added agents appear here.',
+      guideTitle: 'Get started',
+      guideHide: 'Hide guide',
+      quickStart: 'Quick start',
+      hostNotReady: 'DSH Agents Host is not loaded. Fully quit and restart DSH, then retry.',
+      guideHostReady: 'Host connection is ready.',
+      guideHostPending: 'Checking the Host connection…',
+      guideStepHost: 'DSH Agents Host is loaded',
+      guideStepAgents: 'An Agent is available',
+      guideAgentsReady: 'Available agents: {count}.',
+      guideAgentsPending: 'Add an ACP Agent to continue.',
+      guideStepTest: 'Test the connection',
+      guideTestDone: 'Connection tested: {name}',
+      guideTestPending: 'Click Test connection on any Agent below.',
+      guideStepStart: 'Start using it',
+      guideStartHint: 'Open a new chat, choose the Agent in the composer, pick Mode and Model, then send a message. Setup is complete after the first reply.',
+      startChat: 'New chat',
+      startChatUnavailable: 'Use the sidebar New chat button to start a conversation.',
       add: 'Add agent',
       refresh: 'Refresh',
+      restoreDefaults: 'Restore package defaults',
+      restoreDefaultsHint: 'Re-add deleted package-default Agents. Existing Agents are unchanged.',
+      restoringDefaults: 'Restoring…',
+      restoreDefaultsDone: 'Restored {count} package-default Agents.',
+      restoreDefaultsNone: 'No package-default Agents needed restoration.',
       loading: 'Loading agents…',
       loadFailed: 'Failed to load agents.',
       loadError: 'Failed to load agents: {message}',
@@ -41,6 +63,9 @@ window.__ModuleLoader__.load({
       formRequired: 'Name and command are required.',
       test: 'Test connection',
       testing: 'Testing…',
+      cancelTest: 'Cancel test',
+      testTimeout: 'Connection test timed out.',
+      testCancelled: 'Connection test cancelled.',
       save: 'Save',
       saving: 'Saving…',
       cancel: 'Cancel',
@@ -49,6 +74,7 @@ window.__ModuleLoader__.load({
       savedWithActivationError: 'Saved, but activation failed: {message}',
       removed: 'Agent removed.',
       removeConfirm: 'Remove agent "{name}"? Existing sessions using its providers may stop working.',
+      saveRestartConfirm: 'Save changes to "{name}"? Its runtime will restart and active sessions using it may be interrupted.',
       footerNote: 'Only ACP-capable agents are supported in this version.',
     }
 
@@ -56,8 +82,30 @@ window.__ModuleLoader__.load({
       nav: 'Agent 管理',
       title: 'Agent 管理',
       intro: '管理 Agent。已安装的 Agent 包和本地添加的 Agent 会出现在这里。',
+      guideTitle: '开始使用',
+      guideHide: '收起引导',
+      quickStart: '快速开始',
+      hostNotReady: 'DSH Agents 的 Host 尚未加载。请完整退出并重启 DSH，然后重试。',
+      guideHostReady: 'Host 连接已就绪。',
+      guideHostPending: '正在检查 Host 连接…',
+      guideStepHost: 'DSH Agents Host 已加载',
+      guideStepAgents: '已有可用 Agent',
+      guideAgentsReady: '可用 Agent：{count} 个。',
+      guideAgentsPending: '请添加一个 ACP Agent 后继续。',
+      guideStepTest: '测试连接',
+      guideTestDone: '已测试连接：{name}',
+      guideTestPending: '点击下方任一 Agent 的“测试连接”。',
+      guideStepStart: '开始使用',
+      guideStartHint: '打开新会话，在 composer 中选择 Agent、Mode 和 Model，然后发送消息。收到第一条回复即完成初始化。',
+      startChat: '新建会话',
+      startChatUnavailable: '请使用侧边栏的“新建会话”按钮开始对话。',
       add: '添加 Agent',
       refresh: '刷新',
+      restoreDefaults: '恢复包默认 Agent',
+      restoreDefaultsHint: '重新添加已删除的包默认 Agent；现有 Agent 保持不变。',
+      restoringDefaults: '正在恢复…',
+      restoreDefaultsDone: '已恢复 {count} 个包默认 Agent。',
+      restoreDefaultsNone: '没有需要恢复的包默认 Agent。',
       loading: '正在加载 Agent…',
       loadFailed: '加载 Agent 失败。',
       loadError: '加载 Agent 失败：{message}',
@@ -82,6 +130,9 @@ window.__ModuleLoader__.load({
       formRequired: '名称和命令为必填项。',
       test: '测试连接',
       testing: '正在测试…',
+      cancelTest: '取消测试',
+      testTimeout: '连接测试超时。',
+      testCancelled: '已取消连接测试。',
       save: '保存',
       saving: '正在保存…',
       cancel: '取消',
@@ -90,6 +141,7 @@ window.__ModuleLoader__.load({
       savedWithActivationError: '已保存，但激活失败：{message}',
       removed: 'Agent 已删除。',
       removeConfirm: '删除 Agent“{name}”？正在使用其 provider 的会话可能无法继续。',
+      saveRestartConfirm: '保存对“{name}”的更改？该 Agent 的运行时会重建，正在使用它的会话可能中断。',
       footerNote: '当前版本仅支持 ACP 协议的 Agent。',
     }
 
@@ -200,6 +252,17 @@ window.__ModuleLoader__.load({
       .dsh-am-settingsHeader { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
       .dsh-am-settingsTitle { margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; }
       .dsh-am-settingsIntro { margin: 0; color: var(--dsw-alias-label-secondary); }
+      .dsh-am-guide { display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); }
+      .dsh-am-guideHeader { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+      .dsh-am-guideHeading { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+      .dsh-am-guideTitle { margin: 0; font-size: 15px; line-height: 22px; font-weight: 600; }
+      .dsh-am-guideProgress { display: flex; flex-direction: column; gap: 9px; }
+      .dsh-am-guideStep { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
+      .dsh-am-guideMarker { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-top: 1px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 18px; }
+      .dsh-am-guideMarkerDone { color: var(--dsw-alias-state-success-primary); border-color: var(--dsw-alias-state-success-primary); }
+      .dsh-am-guideBody { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+      .dsh-am-guideStepTitle { color: var(--dsw-alias-label-primary); font-weight: 500; }
+      .dsh-am-guideActions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
       .dsh-am-settingsToolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
       .dsh-am-settingsActions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
       .dsh-am-button { box-sizing: border-box; height: 30px; padding: 0 11px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; line-height: 18px; cursor: pointer; white-space: nowrap; }
@@ -545,6 +608,12 @@ window.__ModuleLoader__.load({
         await refresh()
       }
 
+      async function restoreDefaults(signal) {
+        const value = await call('restoreDefaults', {}, signal)
+        await refresh()
+        return Array.isArray(value?.restored) ? value.restored : []
+      }
+
       return {
         getSnapshot: () => snapshot,
         subscribe(listener) {
@@ -555,6 +624,7 @@ window.__ModuleLoader__.load({
         probe,
         save,
         remove,
+        restoreDefaults,
       }
     }
 
@@ -584,7 +654,6 @@ window.__ModuleLoader__.load({
         name: 'DSH',
         description: 'Native DSH models and presets',
         source: 'native',
-        editable: false,
         protocol: 'native',
         modes: nativeModes,
         providerIds: nativeGroups.map((group) => group.id),
@@ -1268,6 +1337,105 @@ window.__ModuleLoader__.load({
           error ? h('span', { className: 'dsh-am-status', role: 'status', title: error }, error) : null))
     }
 
+    const GUIDE_DISMISSED_KEY = 'dsh-agent-mode.guide.dismissed'
+
+    function newAgentId() {
+      return `agent-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
+    }
+
+    function splitArgsText(text) {
+      return String(text)
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0)
+    }
+
+    function draftFromAgent(agent) {
+      return {
+        kind: 'edit',
+        id: agent.id,
+        name: agent.name || '',
+        description: agent.description || '',
+        protocol: agent.protocol || 'acp',
+        command: agent.launch?.command || '',
+        argsText: (agent.launch?.args ?? []).join('\n'),
+        cwd: agent.launch?.cwd || '',
+        defaultModeId: agent.defaultModeId,
+        modes: (agent.modes ?? []).map((mode) => ({ ...mode })),
+        capabilities: agent.capabilities,
+        version: agent.version,
+        metadata: agent.metadata,
+        modelContextWindow: agent.contextWindow,
+        discoverModels: agent.discoverModels,
+        launchEnv: agent.launch?.env,
+        launchShell: agent.launch?.shell,
+        probe: null,
+      }
+    }
+
+    function draftToPayload(draft) {
+      return {
+        id: draft.id,
+        name: draft.name.trim(),
+        ...(draft.description.trim().length > 0 ? { description: draft.description.trim() } : {}),
+        protocol: draft.protocol || 'acp',
+        launch: {
+          command: draft.command.trim(),
+          args: splitArgsText(draft.argsText),
+          ...(draft.cwd.trim().length > 0 ? { cwd: draft.cwd.trim() } : {}),
+          ...(draft.launchEnv === undefined ? {} : { env: draft.launchEnv }),
+          ...(draft.launchShell === undefined ? {} : { shell: draft.launchShell }),
+        },
+        modes: (draft.modes ?? []).map((mode) => ({
+          id: mode.id,
+          label: mode.label,
+          ...(mode.description === undefined ? {} : { description: mode.description }),
+          ...(mode.acpModeId === undefined ? {} : { acpModeId: mode.acpModeId }),
+          providerId: mode.providerId,
+        })),
+        ...(draft.defaultModeId === undefined ? {} : { defaultModeId: draft.defaultModeId }),
+        ...(draft.capabilities === undefined ? {} : { capabilities: draft.capabilities }),
+        ...(draft.version === undefined ? {} : { version: draft.version }),
+        ...(draft.metadata === undefined ? {} : { metadata: draft.metadata }),
+        ...(draft.modelContextWindow === undefined ? {} : { modelContextWindow: draft.modelContextWindow }),
+        ...(draft.discoverModels === undefined ? {} : { discoverModels: draft.discoverModels }),
+      }
+    }
+
+    function runtimeSettingsChanged(agent, draft) {
+      const before = draftToPayload(draftFromAgent(agent))
+      const after = draftToPayload(draft)
+      const relevant = (value) => JSON.stringify({
+        protocol: value.protocol,
+        launch: value.launch,
+        modes: value.modes,
+        capabilities: value.capabilities,
+        version: value.version,
+        metadata: value.metadata,
+        modelContextWindow: value.modelContextWindow,
+        discoverModels: value.discoverModels,
+      })
+      return relevant(before) !== relevant(after)
+    }
+
+    function isHostNotReadyError(message) {
+      return /HTTP 405|transport failure|\/dsh-agents|RPC is unavailable|Failed to fetch/i.test(String(message || ''))
+    }
+
+    function catalogErrorMessage(message, t) {
+      if (!message) return t('loadFailed')
+      if (isHostNotReadyError(message)) return t('hostNotReady')
+      return t('loadError', { message })
+    }
+
+    function probeErrorMessage(reason, t) {
+      if (reason && reason.code === 'probe-timeout') return t('testTimeout')
+      if (reason && reason.code === 'probe-cancelled') return t('testCancelled')
+      const message = errorMessage(reason)
+      if (isHostNotReadyError(message)) return t('hostNotReady')
+      return message
+    }
+
     function SettingsAgents(props) {
       const { face, t } = props
       const catalog = useCatalog(face)
@@ -1276,10 +1444,26 @@ window.__ModuleLoader__.load({
       const [busyAction, setBusyAction] = useState('')
       const [error, setError] = useState('')
       const [notice, setNotice] = useState('')
+      const [showGuide, setShowGuide] = useState(() => {
+        try {
+          return window.localStorage.getItem(GUIDE_DISMISSED_KEY) !== '1'
+        } catch {
+          return true
+        }
+      })
+      const [rowTests, setRowTests] = useState({})
+      const [testedAgents, setTestedAgents] = useState({})
+      const rowControllers = useRef(new Map())
+      const editorProbe = useRef(null)
 
       useEffect(() => {
         if (face?.catalog) void face.catalog.refresh()
       }, [face])
+
+      useEffect(() => () => {
+        for (const controller of rowControllers.current.values()) controller.abort()
+        if (editorProbe.current) editorProbe.current.abort()
+      }, [])
 
       const agents = Array.isArray(catalog.agents) ? catalog.agents : []
 
@@ -1288,19 +1472,54 @@ window.__ModuleLoader__.load({
         setNotice('')
       }
 
+      function markTested(id) {
+        setTestedAgents((current) => current[id] ? current : { ...current, [id]: true })
+      }
+
+      function removeRowTest(id) {
+        setRowTests((current) => {
+          if (!(id in current)) return current
+          const { [id]: _removed, ...rest } = current
+          return rest
+        })
+      }
+
+      function dismissGuide() {
+        setShowGuide(false)
+        try {
+          window.localStorage.setItem(GUIDE_DISMISSED_KEY, '1')
+        } catch {
+          // The guide can still be hidden for this page lifetime.
+        }
+      }
+
+      function openGuide() {
+        setShowGuide(true)
+        try {
+          window.localStorage.removeItem(GUIDE_DISMISSED_KEY)
+        } catch {
+          // The guide can still be shown for this page lifetime.
+        }
+      }
+
       function startAdd() {
         clearMessages()
-        const id = `agent-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
         setEditing({
           kind: 'add',
-          id,
+          id: newAgentId(),
           name: '',
           description: '',
           protocol: 'acp',
           command: '',
           argsText: '',
           cwd: '',
+          defaultModeId: undefined,
           modes: [],
+          capabilities: undefined,
+          version: undefined,
+          metadata: undefined,
+          modelContextWindow: undefined,
+          discoverModels: undefined,
           launchEnv: undefined,
           launchShell: undefined,
           probe: null,
@@ -1308,25 +1527,15 @@ window.__ModuleLoader__.load({
       }
 
       function startEdit(agent) {
-        if (!agent.editable) return
         clearMessages()
-        setEditing({
-          kind: 'edit',
-          id: agent.id,
-          name: agent.name || '',
-          description: agent.description || '',
-          protocol: agent.protocol || 'acp',
-          command: agent.launch?.command || '',
-          argsText: (agent.launch?.args ?? []).join('\n'),
-          cwd: agent.launch?.cwd || '',
-          modes: agent.modes ?? [],
-          launchEnv: agent.launch?.env,
-          launchShell: agent.launch?.shell,
-          probe: null,
-        })
+        setEditing({ ...draftFromAgent(agent), kind: 'edit' })
       }
 
       function closeEditor() {
+        if (editorProbe.current) {
+          editorProbe.current.abort()
+          editorProbe.current = null
+        }
         setEditing(null)
         setError('')
       }
@@ -1345,36 +1554,6 @@ window.__ModuleLoader__.load({
         setNotice('')
       }
 
-      function splitArgs(text) {
-        return String(text)
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter((line) => line.length > 0)
-      }
-
-      function payloadFor(draft) {
-        return {
-          id: draft.id,
-          name: draft.name.trim(),
-          ...(draft.description.trim().length > 0 ? { description: draft.description.trim() } : {}),
-          protocol: draft.protocol || 'acp',
-          launch: {
-            command: draft.command.trim(),
-            args: splitArgs(draft.argsText),
-            ...(draft.cwd.trim().length > 0 ? { cwd: draft.cwd.trim() } : {}),
-            ...(draft.launchEnv === undefined ? {} : { env: draft.launchEnv }),
-            ...(draft.launchShell === undefined ? {} : { shell: draft.launchShell }),
-          },
-          modes: (draft.modes ?? []).map((mode) => ({
-            id: mode.id,
-            label: mode.label,
-            ...(mode.description === undefined ? {} : { description: mode.description }),
-            ...(mode.acpModeId === undefined ? {} : { acpModeId: mode.acpModeId }),
-            providerId: mode.providerId,
-          })),
-        }
-      }
-
       function validateDraft(draft) {
         if (!draft.name.trim() || !draft.command.trim()) return t('formRequired')
         return ''
@@ -1387,7 +1566,7 @@ window.__ModuleLoader__.load({
         try {
           await action()
         } catch (reason) {
-          setError(errorMessage(reason))
+          setError(probeErrorMessage(reason, t))
         } finally {
           setBusy(false)
           setBusyAction('')
@@ -1396,23 +1575,96 @@ window.__ModuleLoader__.load({
 
       function testConnection() {
         if (!editing) return
+        if (busy && busyAction === 'test' && editorProbe.current) {
+          const active = editorProbe.current
+          editorProbe.current = null
+          active.abort()
+          setBusy(false)
+          setBusyAction('')
+          return
+        }
+        if (busy) return
         const problem = validateDraft(editing)
         if (problem) {
           setError(problem)
           return
         }
-        void run(async () => {
-          const result = await face.catalog.probe(payloadFor(editing))
-          setEditing((current) => current ? {
-            ...current,
-            modes: result.modes ?? [],
-            probe: result,
-          } : current)
-          setNotice(t('testSuccess', {
-            modeCount: (result.modes ?? []).length,
-            modelCount: (result.models ?? []).length,
-          }))
-        }, 'test')
+        const controller = new AbortController()
+        editorProbe.current = controller
+        clearMessages()
+        setBusy(true)
+        setBusyAction('test')
+        void (async () => {
+          try {
+            const result = await face.catalog.probe(draftToPayload(editing), controller.signal)
+            if (controller.signal.aborted) return
+            setEditing((current) => current ? {
+              ...current,
+              modes: result.modes ?? [],
+              probe: result,
+            } : current)
+            setNotice(t('testSuccess', {
+              modeCount: (result.modes ?? []).length,
+              modelCount: (result.models ?? []).length,
+            }))
+            if (editing.kind === 'edit') markTested(editing.id)
+          } catch (reason) {
+            if (!controller.signal.aborted) setError(probeErrorMessage(reason, t))
+          } finally {
+            if (editorProbe.current === controller) {
+              editorProbe.current = null
+              setBusy(false)
+              setBusyAction('')
+            }
+          }
+        })()
+      }
+
+      function testRow(agent) {
+        const active = rowControllers.current.get(agent.id)
+        if (active) {
+          active.abort()
+          rowControllers.current.delete(agent.id)
+          removeRowTest(agent.id)
+          return
+        }
+        const controller = new AbortController()
+        rowControllers.current.set(agent.id, controller)
+        setRowTests((current) => ({ ...current, [agent.id]: { status: 'testing' } }))
+        void (async () => {
+          try {
+            const result = await face.catalog.probe(
+              draftToPayload(draftFromAgent(agent)),
+              controller.signal,
+            )
+            if (controller.signal.aborted) return
+            setRowTests((current) => ({
+              ...current,
+              [agent.id]: {
+                status: 'success',
+                modes: result.modes ?? [],
+                models: result.models ?? [],
+              },
+            }))
+            markTested(agent.id)
+          } catch (reason) {
+            if (controller.signal.aborted) {
+              if (rowControllers.current.get(agent.id) === controller) {
+                rowControllers.current.delete(agent.id)
+                removeRowTest(agent.id)
+              }
+              return
+            }
+            setRowTests((current) => ({
+              ...current,
+              [agent.id]: { status: 'error', message: probeErrorMessage(reason, t) },
+            }))
+          } finally {
+            if (rowControllers.current.get(agent.id) === controller) {
+              rowControllers.current.delete(agent.id)
+            }
+          }
+        })()
       }
 
       function saveAgent() {
@@ -1422,9 +1674,21 @@ window.__ModuleLoader__.load({
           setError(problem)
           return
         }
+        const draft = editing
+        const existing = draft.kind === 'edit' ? agents.find((agent) => agent.id === draft.id) : undefined
+        if (existing && runtimeSettingsChanged(existing, draft)
+          && !window.confirm(t('saveRestartConfirm', { name: existing.name }))) {
+          return
+        }
         void run(async () => {
-          const saved = await face.catalog.save(payloadFor(editing))
+          if (editorProbe.current) {
+            editorProbe.current.abort()
+            editorProbe.current = null
+          }
+          const saved = await face.catalog.save(draftToPayload(draft))
           setEditing(null)
+          removeRowTest(draft.id)
+          if (saved && !saved.error) markTested(saved.id)
           setNotice(saved && saved.error
             ? t('savedWithActivationError', { message: saved.error || '' })
             : t('saved'))
@@ -1435,8 +1699,36 @@ window.__ModuleLoader__.load({
         if (!window.confirm(t('removeConfirm', { name: agent.name }))) return
         void run(async () => {
           await face.catalog.remove(agent.id)
+          const active = rowControllers.current.get(agent.id)
+          if (active) {
+            active.abort()
+            rowControllers.current.delete(agent.id)
+          }
+          removeRowTest(agent.id)
+          setTestedAgents((current) => {
+            if (!(agent.id in current)) return current
+            const { [agent.id]: _removed, ...rest } = current
+            return rest
+          })
           setNotice(t('removed'))
         }, 'remove')
+      }
+
+      function startChat() {
+        const opened = typeof face.openNewSession === 'function' && face.openNewSession()
+        if (!opened) {
+          clearMessages()
+          setNotice(t('startChatUnavailable'))
+        }
+      }
+
+      function restorePackageDefaults() {
+        void run(async () => {
+          const restored = await face.catalog.restoreDefaults()
+          setNotice(restored.length > 0
+            ? t('restoreDefaultsDone', { count: restored.length })
+            : t('restoreDefaultsNone'))
+        }, 'restore')
       }
 
       function field(label, control) {
@@ -1445,9 +1737,88 @@ window.__ModuleLoader__.load({
           control)
       }
 
+      function renderGuide() {
+        if (!showGuide) return null
+        const hostReady = catalog.status === 'ready' || (catalog.status === 'loading' && agents.length > 0)
+        const readyAgents = agents.filter((agent) => !agent.error)
+        const testedAgent = agents.find((agent) => testedAgents[agent.id] === true && !agent.error)
+        const header = h('div', { className: 'dsh-am-guideHeader' },
+          h('div', { className: 'dsh-am-guideHeading' },
+            h('h3', { className: 'dsh-am-guideTitle' }, t('guideTitle'))),
+          h('button', {
+            type: 'button',
+            className: 'dsh-am-button',
+            disabled: busy,
+            onClick: dismissGuide,
+          }, t('guideHide')))
+        if (catalog.status === 'error') {
+          return h('section', { className: 'dsh-am-guide', 'aria-label': t('guideTitle') },
+            header,
+            h('p', { className: 'dsh-am-errorText', role: 'status' },
+              catalogErrorMessage(catalog.error, t)),
+            h('div', { className: 'dsh-am-guideActions' },
+              h('button', {
+                type: 'button',
+                className: 'dsh-am-button',
+                disabled: busy,
+                onClick: () => { void face.catalog.refresh() },
+              }, t('retry'))))
+        }
+        const step = (number, title, hint, done, extra) => h('div', {
+          key: number,
+          className: 'dsh-am-guideStep',
+        }, h('span', {
+          className: `dsh-am-guideMarker${done ? ' dsh-am-guideMarkerDone' : ''}`,
+          'aria-hidden': true,
+        }, done ? '✓' : String(number)),
+        h('div', { className: 'dsh-am-guideBody' },
+          h('span', { className: 'dsh-am-guideStepTitle' }, title),
+          hint ? h('span', { className: 'dsh-am-hint' }, hint) : null,
+          extra ?? null))
+        return h('section', { className: 'dsh-am-guide', 'aria-label': t('guideTitle') },
+          header,
+          h('div', { className: 'dsh-am-guideProgress' },
+            step(1, t('guideStepHost'), hostReady ? t('guideHostReady') : t('guideHostPending'), hostReady),
+            step(
+              2,
+              t('guideStepAgents'),
+              readyAgents.length > 0
+                ? t('guideAgentsReady', { count: readyAgents.length })
+                : t('guideAgentsPending'),
+              readyAgents.length > 0,
+            ),
+            step(
+              3,
+              t('guideStepTest'),
+              testedAgent ? t('guideTestDone', { name: testedAgent.name }) : t('guideTestPending'),
+              Boolean(testedAgent),
+            ),
+            step(
+              4,
+              t('guideStepStart'),
+              t('guideStartHint'),
+              false,
+              h('div', { className: 'dsh-am-guideActions' },
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-am-button dsh-am-buttonPrimary',
+                  disabled: busy,
+                  onClick: startChat,
+                }, t('startChat'))),
+            )))
+      }
+
       function renderList() {
         const toolbar = h('div', { className: 'dsh-am-settingsToolbar' },
           h('div', { className: 'dsh-am-settingsActions' },
+            !showGuide
+              ? h('button', {
+                type: 'button',
+                className: 'dsh-am-button',
+                disabled: busy,
+                onClick: openGuide,
+              }, t('quickStart'))
+              : null,
             h('button', {
               type: 'button',
               className: 'dsh-am-button dsh-am-buttonPrimary',
@@ -1459,12 +1830,20 @@ window.__ModuleLoader__.load({
               className: 'dsh-am-button',
               disabled: busy,
               onClick: () => { void face.catalog.refresh() },
-            }, t('refresh'))))
+            }, t('refresh')),
+            h('button', {
+              type: 'button',
+              className: 'dsh-am-button',
+              disabled: busy,
+              title: t('restoreDefaultsHint'),
+              onClick: restorePackageDefaults,
+            }, busy && busyAction === 'restore' ? t('restoringDefaults') : t('restoreDefaults'))))
 
         const loading = catalog.status === 'loading' && agents.length === 0
         const cardNodes = agents.map((agent) => {
           const modeCount = (agent.modes ?? []).length
           const meta = `${String(agent.protocol || 'acp').toUpperCase()} · ${t('modeCount', { count: modeCount })}`
+          const rowTest = rowTests[agent.id]
           return h('div', { key: agent.id, className: 'dsh-am-agentCard' },
             h('div', { className: 'dsh-am-agentMain' },
               h('div', { className: 'dsh-am-agentTitleRow' },
@@ -1474,29 +1853,47 @@ window.__ModuleLoader__.load({
                 : null,
               h('div', { className: 'dsh-am-agentMeta' }, meta),
               h('div', { className: 'dsh-am-agentMeta' }, agent.id),
-              agent.error ? h('div', { className: 'dsh-am-agentError' }, agent.error) : null),
-            agent.editable
-              ? h('div', { className: 'dsh-am-agentActions' },
-                h('button', {
-                  type: 'button',
-                  className: 'dsh-am-button',
-                  disabled: busy,
-                  onClick: () => startEdit(agent),
-                }, t('edit')),
-                h('button', {
-                  type: 'button',
-                  className: 'dsh-am-button dsh-am-buttonDanger',
-                  disabled: busy,
-                  onClick: () => removeAgent(agent),
-                }, t('remove')))
-              : null)
+              agent.error ? h('div', { className: 'dsh-am-agentError' }, agent.error) : null,
+              rowTest?.status === 'testing'
+                ? h('div', { className: 'dsh-am-hint' }, t('testing'))
+                : null,
+              rowTest?.status === 'success'
+                ? h('div', { className: 'dsh-am-successText', role: 'status' },
+                  t('testSuccess', {
+                    modeCount: (rowTest.modes ?? []).length,
+                    modelCount: (rowTest.models ?? []).length,
+                  }))
+                : null,
+              rowTest?.status === 'error'
+                ? h('div', { className: 'dsh-am-errorText', role: 'status' }, rowTest.message)
+                : null),
+            h('div', { className: 'dsh-am-agentActions' },
+              h('button', {
+                type: 'button',
+                className: 'dsh-am-button',
+                disabled: busy,
+                onClick: () => testRow(agent),
+              }, rowTest?.status === 'testing' ? t('cancelTest') : t('test')),
+              h('button', {
+                type: 'button',
+                className: 'dsh-am-button',
+                disabled: busy,
+                onClick: () => startEdit(agent),
+              }, t('edit')),
+              h('button', {
+                type: 'button',
+                className: 'dsh-am-button dsh-am-buttonDanger',
+                disabled: busy,
+                onClick: () => removeAgent(agent),
+              }, t('remove'))))
         })
 
         return h(React.Fragment, null,
+          showGuide ? renderGuide() : null,
           toolbar,
-          catalog.status === 'error'
+          catalog.status === 'error' && !showGuide
             ? h('div', { className: 'dsh-am-errorText', role: 'status' },
-              catalog.error ? t('loadError', { message: catalog.error }) : t('loadFailed'),
+              catalogErrorMessage(catalog.error, t),
               ' ',
               h('button', {
                 type: 'button',
@@ -1527,7 +1924,9 @@ window.__ModuleLoader__.load({
               onClick: closeEditor,
             }, `← ${t('back')}`),
             h('h2', { className: 'dsh-am-settingsTitle' },
-              draft.kind === 'add' ? t('formAddTitle') : t('formEditTitle'))),
+              draft.kind === 'add'
+                ? t('formAddTitle')
+                : t('formEditTitle'))),
           h('div', { className: 'dsh-am-form' },
             h('p', { className: 'dsh-am-hint' }, `${t('formId')}: ${draft.id}`),
             field(t('formName'), h('input', {
@@ -1574,9 +1973,9 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button',
                 className: 'dsh-am-button',
-                disabled: busy,
+                disabled: busy && busyAction !== 'test',
                 onClick: testConnection,
-              }, busy && busyAction === 'test' ? t('testing') : t('test')),
+              }, busy && busyAction === 'test' ? t('cancelTest') : t('test')),
               h('button', {
                 type: 'button',
                 className: 'dsh-am-button dsh-am-buttonPrimary',
@@ -1611,6 +2010,12 @@ window.__ModuleLoader__.load({
         modelProviderGroup,
         modelDisplayName,
         currentModelLabel,
+        draftFromAgent,
+        draftToPayload,
+        runtimeSettingsChanged,
+        isHostNotReadyError,
+        catalogErrorMessage,
+        probeErrorMessage,
       },
       inject: [
         'slots',
@@ -1695,6 +2100,18 @@ window.__ModuleLoader__.load({
             } catch {
               return () => {}
             }
+          },
+          openNewSession() {
+            try {
+              const workspace = typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : undefined
+              if (workspace && typeof workspace.startSession === 'function') {
+                workspace.startSession()
+                return true
+              }
+            } catch {
+              // Fall back to the guide's manual instructions.
+            }
+            return false
           },
           async selectPreset(sessionId, presetId) {
             try {
