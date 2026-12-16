@@ -1,7 +1,7 @@
 {
   "name": "dsh-agent-mode",
-  "version": "0.1.0",
-  "description": "Prototype Agent Mode selector for DSH: Agent and mode choices scoped to DSH Native or DevEco Code, with a scoped model selector.",
+  "version": "0.1.1",
+  "description": "Generic Agent Mode UI for DSH: agent/mode/model selection from the Host agent catalog, plus a Settings agents management page.",
   "type": "module",
   "main": "./index.js",
   "exports": {
@@ -25,9 +25,13 @@
       "inject": [
         "@deepseek-ai/dsh-api-remotes",
         "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-agent-preset",
-        "@deepseek-ai/dsh-client-ui-model-selection"
+        "@deepseek-ai/dsh-client-ui-model-selection",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-settings-general"
       ]
     }
   }

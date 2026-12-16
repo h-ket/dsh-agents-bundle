@@ -15,8 +15,11 @@ importers:
         specifier: ~5.9.3
         version: 5.9.3
 
-  packages/agent-deveco:
+  packages/agent-catalog:
     dependencies:
+      '@deepseek-ai/schemastery':
+        specifier: ~3.20.0
+        version: 3.20.0
       dsh-agent-runtime:
         specifier: workspace:*
         version: link:../runtime
@@ -40,11 +43,35 @@ importers:
         specifier: 0.3.0-rc.2
         version: 0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)))
 
-  packages/agents-bundle:
+  packages/agent-deveco:
+    dependencies:
+      dsh-agent-catalog:
+        specifier: workspace:*
+        version: link:../agent-catalog
+      dsh-agent-runtime:
+        specifier: workspace:*
+        version: link:../runtime
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: ~4.2.0
+        version: 4.2.0
+
+  packages/agent-deveco-bundle:
     dependencies:
       dsh-agent-deveco:
         specifier: workspace:*
         version: link:../agent-deveco
+
+  packages/agent-mode: {}
+
+  packages/agents-bundle:
+    dependencies:
+      dsh-agent-catalog:
+        specifier: workspace:*
+        version: link:../agent-catalog
+      dsh-agent-mode:
+        specifier: workspace:*
+        version: link:../agent-mode
       dsh-agent-runtime:
         specifier: workspace:*
         version: link:../runtime

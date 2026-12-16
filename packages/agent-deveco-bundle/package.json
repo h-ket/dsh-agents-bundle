@@ -1,0 +1,32 @@
+{
+  "name": "dsh-agent-deveco-bundle",
+  "version": "0.1.1",
+  "description": "Development-only standalone DevEco Code agent bundle for DSH Agents (merged into dsh-agents-bundle for release).",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0",
+    "node": ">=24.0.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "exports": {
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md"
+  ],
+  "dependencies": {
+    "dsh-agent-deveco": "workspace:*"
+  },
+  "scripts": {
+    "test": "node --test --test-isolation=none test/bundle.test.mjs"
+  }
+}

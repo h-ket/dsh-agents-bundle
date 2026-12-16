@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc')
-const buildOrder = ['runtime', 'runtime-acp', 'runtime-llm', 'agent-deveco', 'pack-harmonyos']
-const testOnly = ['agents-bundle', 'agent-mode']
+const buildOrder = ['runtime', 'runtime-acp', 'runtime-llm', 'agent-catalog', 'agent-deveco', 'pack-harmonyos']
+const testOnly = ['agents-bundle', 'agent-deveco-bundle', 'agent-mode']
 const command = process.argv[2] ?? 'verify'
 
 function run(args, cwd) {

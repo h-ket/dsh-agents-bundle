@@ -1,0 +1,842 @@
+import type { Context } from '@deepseek-ai/cordis'
+import { Service } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
+import type {} from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-llm'
+import type {
+  ActiveAgentBackend,
+  AgentBackend,
+  AgentBackendContext,
+  AgentBackendProbeResult,
+  AgentDefinition,
+  AgentDiscoveredMode,
+  AgentDraft,
+  AgentModeDefinition,
+  AgentModeView,
+  AgentProbeResult,
+  AgentTemplate,
+  AgentView,
+} from './types.js'
+import {
+  AGENT_CATALOG_RPC_CHANNEL,
+  RESERVED_NATIVE_AGENT_ID,
+} from './types.js'
+import { acpAgentBackend } from './acp-backend.js'
+import { resolveDshCwd, resolveDshPermission } from './dsh-context.js'
+
+/** Base-class name for validation and RPC failures. */
+class AgentCatalogError extends Error {
+  readonly code: string
+
+  constructor(code: string, message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'AgentCatalogError'
+    this.code = code
+  }
+}
+
+interface ConfigEditorLike {
+  edit(
+    entry: unknown,
+    change: (current: Record<string, unknown>) => Record<string, unknown>,
+  ): Promise<void>
+}
+
+interface ActiveEntry {
+  readonly definition: AgentDefinition
+  readonly fingerprint: string
+  readonly backend: ActiveAgentBackend
+  readonly unregisterRuntime: () => void
+  readonly unregisterLlm: () => void
+}
+
+export interface AgentCatalogPluginConfig {
+  readonly customAgents: unknown
+}
+
+interface RpcPeerLike {
+  readonly principal: { readonly kind?: string }
+}
+
+type RpcHandlerResult =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: { readonly code: string; readonly message: string; readonly details: object } }
+
+function readField<T>(field: unknown): T | undefined {
+  if (field !== null && typeof field === 'object' && typeof (field as { get?: unknown }).get === 'function') {
+    return (field as { get(): T }).get()
+  }
+  return field as T | undefined
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function asRecord(value: unknown, label: string): Record<string, unknown> {
+  if (!isRecord(value)) throw new AgentCatalogError('invalid-agent', `${label} must be an object`)
+  return value
+}
+
+function asString(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new AgentCatalogError('invalid-agent', `${label} must be a non-empty string`)
+  }
+  return value.trim()
+}
+
+function asOptionalString(value: unknown, label: string): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') throw new AgentCatalogError('invalid-agent', `${label} must be a string`)
+  return value
+}
+
+function asStringArray(value: unknown, label: string): string[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string')) {
+    throw new AgentCatalogError('invalid-agent', `${label} must be an array of strings`)
+  }
+  return [...value]
+}
+
+function asEnvironment(value: unknown): Record<string, string> | undefined {
+  if (value === undefined) return undefined
+  if (!isRecord(value) || Object.values(value).some((entry) => typeof entry !== 'string')) {
+    throw new AgentCatalogError('invalid-agent', 'launch.env must be an object of string values')
+  }
+  return { ...value } as Record<string, string>
+}
+
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const PROVIDER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+
+/**
+ * Normalize a string into a DSH provider segment. Provider ids are persistent
+ * session data, so callers should keep their existing ids once assigned.
+ */
+function providerSegment(value: string): string {
+  const segment = value.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
+  return segment.length === 0 ? 'mode' : segment
+}
+
+function currentModelId(agentId: string): string {
+  return `__${agentId.replace(/[^A-Za-z0-9_]/g, '_')}_current__`
+}
+
+function defaultMode(agentId: string, previous: readonly AgentModeDefinition[] = []): AgentModeDefinition {
+  const existing = previous.find((mode) => mode.id === 'default')
+  return {
+    id: 'default',
+    label: 'Default',
+    providerId: existing?.providerId ?? `${agentId}-default`,
+  }
+}
+
+function assignProviderIds(
+  agentId: string,
+  discovered: readonly AgentDiscoveredMode[],
+  previous: readonly AgentModeDefinition[] = [],
+): AgentModeDefinition[] {
+  if (discovered.length === 0) return [defaultMode(agentId, previous)]
+  const previousByKey = new Map<string, AgentModeDefinition>()
+  for (const mode of previous) {
+    previousByKey.set(mode.acpModeId ?? mode.id, mode)
+  }
+  const usedIds = new Set<string>()
+  const usedProviders = new Set<string>()
+  const modes: AgentModeDefinition[] = []
+  for (const [index, entry] of discovered.entries()) {
+    const baseId = entry.id.trim().length === 0 ? `mode-${index + 1}` : entry.id.trim()
+    let id = baseId
+    let suffix = 2
+    while (usedIds.has(id)) id = `${baseId}-${suffix++}`
+    usedIds.add(id)
+    const key = entry.acpModeId ?? id
+    const prior = previousByKey.get(key)
+    let providerId = prior?.providerId ?? `${agentId}-${providerSegment(id)}`
+    if (usedProviders.has(providerId) || providerId === agentId) {
+      let next = 2
+      const base = providerId
+      while (usedProviders.has(`${base}-${next}`)) next += 1
+      providerId = `${base}-${next}`
+    }
+    usedProviders.add(providerId)
+    modes.push({
+      id,
+      label: entry.label.trim().length === 0 ? id : entry.label.trim(),
+      ...(entry.description === undefined ? {} : { description: entry.description }),
+      ...(entry.acpModeId === undefined ? {} : { acpModeId: entry.acpModeId }),
+      providerId,
+    })
+  }
+  return modes
+}
+
+function normalizeModes(
+  agentId: string,
+  rawModes: unknown,
+  previous: readonly AgentModeDefinition[] = [],
+): AgentModeDefinition[] {
+  if (rawModes === undefined) return assignProviderIds(agentId, [], previous)
+  if (!Array.isArray(rawModes)) {
+    throw new AgentCatalogError('invalid-agent', 'modes must be an array')
+  }
+  if (rawModes.length === 0) return assignProviderIds(agentId, [], previous)
+  const previousById = new Map(previous.map((mode) => [mode.id, mode]))
+  const seenIds = new Set<string>()
+  const seenProviders = new Set<string>()
+  const modes: AgentModeDefinition[] = []
+  for (const [index, raw] of rawModes.entries()) {
+    const value = asRecord(raw, `modes[${index}]`)
+    const id = asString(value.id, `modes[${index}].id`)
+    if (seenIds.has(id)) throw new AgentCatalogError('invalid-agent', `duplicate mode id "${id}"`)
+    seenIds.add(id)
+    const label = asString(value.label, `modes[${index}].label`)
+    const acpModeId = asOptionalString(value.acpModeId, `modes[${index}].acpModeId`)
+    const prior = previousById.get(id)
+    const suppliedProvider = asOptionalString(value.providerId, `modes[${index}].providerId`)
+    const providerId = suppliedProvider ?? prior?.providerId ?? `${agentId}-${providerSegment(id)}`
+    if (!PROVIDER_PATTERN.test(providerId)) {
+      throw new AgentCatalogError('invalid-agent', `invalid provider id "${providerId}"`)
+    }
+    if (seenProviders.has(providerId)) {
+      throw new AgentCatalogError('invalid-agent', `duplicate provider id "${providerId}"`)
+    }
+    seenProviders.add(providerId)
+    modes.push({
+      id,
+      label,
+      ...(asOptionalString(value.description, `modes[${index}].description`) === undefined
+        ? {}
+        : { description: asOptionalString(value.description, `modes[${index}].description`) }),
+      ...(acpModeId === undefined ? {} : { acpModeId }),
+      providerId,
+    })
+  }
+  return modes
+}
+
+function normalizeAgent(
+  raw: unknown,
+  previous?: AgentDefinition,
+): AgentDefinition {
+  const value = asRecord(raw, 'agent')
+  const id = asString(value.id, 'agent.id')
+  if (!ID_PATTERN.test(id)) {
+    throw new AgentCatalogError('invalid-agent', 'agent.id may contain only letters, digits, dots, underscores, and hyphens')
+  }
+  if (id === RESERVED_NATIVE_AGENT_ID) {
+    throw new AgentCatalogError('invalid-agent', `agent id "${id}" is reserved`)
+  }
+  const protocol = asString(value.protocol, 'agent.protocol')
+  const launchValue = asRecord(value.launch, 'agent.launch')
+  const launch = {
+    command: asString(launchValue.command, 'agent.launch.command'),
+    args: asStringArray(launchValue.args, 'agent.launch.args'),
+    ...(asOptionalString(launchValue.cwd, 'agent.launch.cwd') === undefined
+      ? {}
+      : { cwd: asOptionalString(launchValue.cwd, 'agent.launch.cwd') }),
+    ...(asEnvironment(launchValue.env) === undefined ? {} : { env: asEnvironment(launchValue.env) }),
+    ...(typeof launchValue.shell === 'boolean' ? { shell: launchValue.shell } : {}),
+  }
+  const modes = normalizeModes(id, value.modes, previous?.modes ?? [])
+  const defaultModeIdValue = asOptionalString(value.defaultModeId, 'agent.defaultModeId')
+  const defaultModeId = defaultModeIdValue !== undefined && modes.some((mode) => mode.id === defaultModeIdValue)
+    ? defaultModeIdValue
+    : modes[0]?.id
+  const rawCapabilities = value.capabilities
+  if (rawCapabilities !== undefined && !Array.isArray(rawCapabilities)) {
+    throw new AgentCatalogError('invalid-agent', 'agent.capabilities must be an array')
+  }
+  const capabilities = rawCapabilities === undefined
+    ? undefined
+    : ([...rawCapabilities].filter((entry) => typeof entry === 'string') as AgentDefinition['capabilities'])
+  const version = asOptionalString(value.version, 'agent.version')
+  const metadata = value.metadata === undefined
+    ? undefined
+    : asRecord(value.metadata, 'agent.metadata')
+  const modelContextWindow = value.modelContextWindow
+  if (modelContextWindow !== undefined
+    && (typeof modelContextWindow !== 'number' || !Number.isInteger(modelContextWindow) || modelContextWindow <= 0)) {
+    throw new AgentCatalogError('invalid-agent', 'agent.modelContextWindow must be a positive integer')
+  }
+  const discoverModels = value.discoverModels
+  if (discoverModels !== undefined && typeof discoverModels !== 'boolean') {
+    throw new AgentCatalogError('invalid-agent', 'agent.discoverModels must be a boolean')
+  }
+  return {
+    id,
+    name: asString(value.name, 'agent.name'),
+    ...(asOptionalString(value.description, 'agent.description') === undefined
+      ? {}
+      : { description: asOptionalString(value.description, 'agent.description') }),
+    protocol,
+    launch,
+    modes,
+    ...(defaultModeId === undefined ? {} : { defaultModeId }),
+    ...(capabilities === undefined ? {} : { capabilities }),
+    ...(version === undefined ? {} : { version }),
+    ...(metadata === undefined ? {} : { metadata }),
+    ...(typeof modelContextWindow === 'number' ? { modelContextWindow } : {}),
+    ...(typeof discoverModels === 'boolean' ? { discoverModels } : {}),
+  }
+}
+
+function fingerprintOf(definition: AgentDefinition): string {
+  return JSON.stringify(definition)
+}
+
+function configOf(definition: AgentDefinition): Record<string, unknown> {
+  return {
+    id: definition.id,
+    name: definition.name,
+    ...(definition.description === undefined ? {} : { description: definition.description }),
+    protocol: definition.protocol,
+    launch: {
+      command: definition.launch.command,
+      args: [...definition.launch.args],
+      ...(definition.launch.cwd === undefined ? {} : { cwd: definition.launch.cwd }),
+      ...(definition.launch.env === undefined ? {} : { env: { ...definition.launch.env } }),
+      ...(definition.launch.shell === undefined ? {} : { shell: definition.launch.shell }),
+    },
+    modes: definition.modes.map((mode) => ({
+      id: mode.id,
+      label: mode.label,
+      ...(mode.description === undefined ? {} : { description: mode.description }),
+      ...(mode.acpModeId === undefined ? {} : { acpModeId: mode.acpModeId }),
+      providerId: mode.providerId,
+    })),
+    ...(definition.defaultModeId === undefined ? {} : { defaultModeId: definition.defaultModeId }),
+    ...(definition.capabilities === undefined ? {} : { capabilities: [...definition.capabilities] }),
+    ...(definition.version === undefined ? {} : { version: definition.version }),
+    ...(definition.metadata === undefined ? {} : { metadata: { ...definition.metadata } }),
+    ...(definition.modelContextWindow === undefined ? {} : { modelContextWindow: definition.modelContextWindow }),
+    ...(definition.discoverModels === undefined ? {} : { discoverModels: definition.discoverModels }),
+  }
+}
+
+function modeViews(modes: readonly AgentModeDefinition[]): AgentModeView[] {
+  return modes.map((mode) => ({ ...mode, kind: 'provider' as const }))
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Host service that owns external agent definitions, activates them as DSH
+ * runtimes and LLM provider routes, and exposes owner-only management RPC
+ * for the Client UI.
+ */
+export class AgentCatalogService extends Service {
+  static inject = ['agentRuntimes', 'llm', 'agents']
+
+  static Config = z.object({
+    customAgents: z.array(z.any()).default([]).volatile(),
+  })
+
+  private readonly templates = new Map<string, AgentDefinition>()
+  private readonly backends = new Map<string, AgentBackend>()
+  private readonly active = new Map<string, ActiveEntry>()
+  private readonly errors = new Map<string, string>()
+  private customRaw: unknown[] = []
+  private customDefinitions: AgentDefinition[] = []
+  private queue: Promise<void> = Promise.resolve()
+  private disposed = false
+
+  constructor(
+    private readonly ownerContext: Context,
+    private readonly config: AgentCatalogPluginConfig,
+  ) {
+    super(ownerContext, 'agentCatalog')
+    this.registerBackendInternal(acpAgentBackend, false)
+    this.customRaw = [...(readField<readonly unknown[]>(config.customAgents) ?? [])]
+    this.reloadCustomDefinitions()
+    this.ownerContext.effect(() => () => this.disposeAll(), 'agent-catalog: active agents')
+    this.ownerContext.effect(
+      () => (this.ownerContext as unknown as {
+        on(name: string, listener: () => void): () => void
+      }).on('loader/volatile-update', () => {
+        this.customRaw = [...(readField<readonly unknown[]>(this.config.customAgents) ?? [])]
+        this.reloadCustomDefinitions()
+        this.scheduleReconcile()
+      }),
+      'agent-catalog: config changes',
+    )
+    this.ownerContext.effect(
+      () => this.ownerContext.on('session/disposed', (session) => {
+        const id = String(session.id)
+        for (const entry of this.active.values()) {
+          void entry.backend.releaseSession(id).catch(() => {})
+        }
+      }),
+      'agent-catalog: session cleanup',
+    )
+    this.registerRpc()
+    this.ownerContext.inject(['settings' as never], (child) => {
+      const settings = (child as unknown as {
+        settings?: {
+          configure(options: { readonly auto: boolean }, fiber: unknown): () => void
+        }
+      }).settings
+      if (settings !== undefined) {
+        child.effect(
+          () => settings.configure({ auto: false }, this.ownerContext.fiber),
+          'agent-catalog: custom settings page',
+        )
+      }
+    })
+    this.scheduleReconcile()
+  }
+
+  /** Attach an optional owner-only RPC channel to the browser connection. */
+  private registerRpc(): void {
+    const inject = this.ownerContext.inject as unknown as (
+      names: readonly string[],
+      callback: (child: Context) => void,
+    ) => void
+    inject.call(this.ownerContext, ['connection', 'webServer'], (child) => {
+      const connection = (child as unknown as {
+        connection: {
+          rpc: {
+            handle(
+              channel: string,
+              handler: (
+                endpoint: string,
+                payload: unknown,
+                signal: AbortSignal,
+                peer: RpcPeerLike,
+              ) => Promise<RpcHandlerResult>,
+            ): () => Promise<void>
+          }
+        }
+      }).connection
+      child.effect(() => {
+        try {
+          return connection.rpc.handle(AGENT_CATALOG_RPC_CHANNEL, (endpoint, payload, signal, peer) =>
+            this.handleRpc(endpoint, payload, signal, peer))
+        } catch {
+          return () => {}
+        }
+      }, 'agent-catalog: browser rpc')
+    })
+  }
+
+  /** Register a protocol backend. ACP is built in; future protocols can add theirs. */
+  registerBackend(backend: AgentBackend): () => void {
+    const dispose = this.registerBackendInternal(backend, true)
+    this.scheduleReconcile()
+    return dispose
+  }
+
+  private registerBackendInternal(backend: AgentBackend, removable: boolean): () => void {
+    if (backend.protocol.trim().length === 0) {
+      throw new AgentCatalogError('invalid-backend', 'protocol backend requires a protocol id')
+    }
+    if (this.backends.has(backend.protocol)) {
+      throw new AgentCatalogError('invalid-backend', `protocol backend "${backend.protocol}" is already registered`)
+    }
+    this.backends.set(backend.protocol, backend)
+    return () => {
+      if (removable && this.backends.get(backend.protocol) === backend) {
+        this.backends.delete(backend.protocol)
+        this.scheduleReconcile()
+      }
+    }
+  }
+
+  /**
+   * Register a built-in agent template. The returned disposer removes the
+   * template and closes its active runtime, if any.
+   */
+  registerTemplate(template: AgentTemplate): () => void {
+    const defined = normalizeAgent(template)
+    if (this.templates.has(defined.id) || this.customDefinitions.some((entry) => entry.id === defined.id)) {
+      throw new AgentCatalogError('invalid-agent', `agent id "${defined.id}" is already registered`)
+    }
+    this.templates.set(defined.id, defined)
+    this.scheduleReconcile()
+    return () => {
+      if (this.templates.get(defined.id) !== defined) return
+      this.templates.delete(defined.id)
+      this.scheduleReconcile()
+    }
+  }
+
+  private reloadCustomDefinitions(): void {
+    const definitions: AgentDefinition[] = []
+    const seen = new Set<string>()
+    for (const raw of this.customRaw) {
+      try {
+        const previous = isRecord(raw) && typeof raw.id === 'string'
+          ? this.customDefinitions.find((entry) => entry.id === raw.id)
+          : undefined
+        const definition = normalizeAgent(raw, previous)
+        if (this.templates.has(definition.id) || seen.has(definition.id)) continue
+        seen.add(definition.id)
+        definitions.push(definition)
+      } catch {
+        // Invalid hand-written entries stay in config; the settings page only shows valid agents.
+      }
+    }
+    this.customDefinitions = definitions
+  }
+
+  private desiredDefinitions(): AgentDefinition[] {
+    const desired: AgentDefinition[] = []
+    const seen = new Set<string>()
+    for (const definition of this.templates.values()) {
+      if (seen.has(definition.id)) continue
+      seen.add(definition.id)
+      desired.push(definition)
+    }
+    for (const definition of this.customDefinitions) {
+      if (seen.has(definition.id)) continue
+      seen.add(definition.id)
+      desired.push(definition)
+    }
+    return desired
+  }
+
+  private backendContext(): AgentBackendContext {
+    return {
+      resolveCwd: (dshSessionId) => resolveDshCwd(this.ownerContext, dshSessionId),
+      resolvePermission: (event, context) => resolveDshPermission(this.ownerContext, event, context),
+    }
+  }
+
+  private scheduleReconcile(): Promise<void> {
+    const run = async () => {
+      if (!this.disposed) await this.reconcile()
+    }
+    this.queue = this.queue.then(run, run)
+    return this.queue
+  }
+
+  /** Wait until all currently queued reconciliation work settles. */
+  async idle(): Promise<void> {
+    await this.queue
+  }
+
+  private async reconcile(): Promise<void> {
+    const desired = this.desiredDefinitions()
+    const desiredById = new Map(desired.map((entry) => [entry.id, entry]))
+
+    for (const [id, entry] of [...this.active]) {
+      const next = desiredById.get(id)
+      if (next !== undefined && entry.fingerprint === fingerprintOf(next)) {
+        continue
+      }
+      this.errors.delete(id)
+      this.active.delete(id)
+      await this.unregister(entry)
+    }
+
+    for (const definition of desired) {
+      if (this.active.has(definition.id)) continue
+      const backend = this.backends.get(definition.protocol)
+      if (backend === undefined) {
+        this.errors.set(definition.id, `protocol backend "${definition.protocol}" is not registered`)
+        continue
+      }
+      let candidate: ActiveAgentBackend | undefined
+      let unregisterLlm: (() => void) | undefined
+      let unregisterRuntime: (() => void) | undefined
+      try {
+        candidate = await backend.activate(definition, this.backendContext())
+        if (candidate.routes.length === 0) {
+          throw new AgentCatalogError('invalid-agent', `agent "${definition.id}" registered no provider routes`)
+        }
+        unregisterRuntime = this.ownerContext.agentRuntimes.register(candidate.runtime)
+        unregisterLlm = this.ownerContext.llm.registerAdapter(
+          candidate.routes.map((route) => route.provider),
+          candidate.adapter,
+        )
+        if (this.disposed) {
+          unregisterLlm()
+          unregisterRuntime()
+          await candidate.dispose()
+          continue
+        }
+        this.errors.delete(definition.id)
+        this.active.set(definition.id, {
+          definition,
+          fingerprint: fingerprintOf(definition),
+          backend: candidate,
+          unregisterRuntime,
+          unregisterLlm,
+        })
+      } catch (error) {
+        if (unregisterLlm !== undefined) unregisterLlm()
+        if (unregisterRuntime !== undefined) unregisterRuntime()
+        if (candidate !== undefined) await candidate.dispose().catch(() => {})
+        this.errors.set(definition.id, errorMessage(error))
+      }
+    }
+  }
+
+  private async unregister(entry: ActiveEntry): Promise<void> {
+    entry.unregisterLlm()
+    entry.unregisterRuntime()
+    await entry.backend.dispose().catch(() => {})
+  }
+
+  private async disposeAll(): Promise<void> {
+    this.disposed = true
+    const active = [...this.active.values()]
+    this.active.clear()
+    await Promise.allSettled(active.map((entry) => this.unregister(entry)))
+  }
+
+  /** Resolve the view for one active or configured agent. */
+  private viewOf(definition: AgentDefinition, editable: boolean): AgentView {
+    const error = this.errors.get(definition.id)
+    return {
+      id: definition.id,
+      name: definition.name,
+      ...(definition.description === undefined ? {} : { description: definition.description }),
+      editable,
+      protocol: definition.protocol,
+      ...(error === undefined ? {} : { error }),
+      modes: modeViews(definition.modes),
+      providerIds: definition.modes.map((mode) => mode.providerId),
+      ...(definition.defaultModeId === undefined ? {} : { defaultModeId: definition.defaultModeId }),
+      launch: definition.launch,
+      ...(definition.capabilities === undefined ? {} : { capabilities: definition.capabilities }),
+      ...(definition.version === undefined ? {} : { version: definition.version }),
+      ...(definition.modelContextWindow === undefined ? {} : { contextWindow: definition.modelContextWindow }),
+      ...(definition.discoverModels === undefined ? {} : { discoverModels: definition.discoverModels }),
+    }
+  }
+
+  /** List all built-in and custom agents after pending activation settles. */
+  async list(): Promise<AgentView[]> {
+    await this.idle()
+    const views: AgentView[] = []
+    for (const definition of this.templates.values()) {
+      views.push(this.viewOf(definition, false))
+    }
+    for (const definition of this.customDefinitions) {
+      views.push(this.viewOf(definition, true))
+    }
+    return views
+  }
+
+  /** Probe a draft through its protocol backend without persisting it. */
+  async probe(draft: unknown, signal: AbortSignal): Promise<AgentProbeResult> {
+    const definition = normalizeAgent(asRecord(draft, 'draft'))
+    const backend = this.backends.get(definition.protocol)
+    if (backend === undefined) {
+      throw new AgentCatalogError('unsupported-protocol', `protocol backend "${definition.protocol}" is not registered`)
+    }
+    const result: AgentBackendProbeResult = await backend.probe(definition, signal)
+    return {
+      modes: assignProviderIds(definition.id, result.modes, definition.modes),
+      models: result.models,
+    }
+  }
+
+  private validateIdentifier(definition: AgentDefinition): void {
+    if (definition.id === RESERVED_NATIVE_AGENT_ID) {
+      throw new AgentCatalogError('invalid-agent', `agent id "${definition.id}" is reserved`)
+    }
+    if (this.templates.has(definition.id)) {
+      throw new AgentCatalogError('invalid-agent', `agent id "${definition.id}" belongs to a built-in template`)
+    }
+  }
+
+  private validateProviderIds(definition: AgentDefinition): void {
+    const seen = new Set<string>()
+    for (const mode of definition.modes) {
+      if (!PROVIDER_PATTERN.test(mode.providerId)) {
+        throw new AgentCatalogError('invalid-agent', `invalid provider id "${mode.providerId}"`)
+      }
+      if (seen.has(mode.providerId)) {
+        throw new AgentCatalogError('invalid-agent', `duplicate provider id "${mode.providerId}"`)
+      }
+      seen.add(mode.providerId)
+    }
+    const others = this.desiredDefinitions().filter((entry) => entry.id !== definition.id)
+    for (const other of others) {
+      for (const mode of other.modes) {
+        if (seen.has(mode.providerId)) {
+          throw new AgentCatalogError(
+            'provider-collision',
+            `provider id "${mode.providerId}" is already owned by agent "${other.id}"`,
+          )
+        }
+      }
+    }
+    let existing: readonly { id: string }[] = []
+    try {
+      existing = this.ownerContext.llm.listProviders()
+    } catch {
+      // A provider listing failure should not block saving a valid agent.
+    }
+    const active = this.active.get(definition.id)
+    const own = new Set(active?.definition.modes.map((mode) => mode.providerId) ?? [])
+    for (const provider of existing) {
+      if (own.has(provider.id)) continue
+      if (seen.has(provider.id)) {
+        throw new AgentCatalogError(
+          'provider-collision',
+          `provider id "${provider.id}" is already registered in DSH`,
+        )
+      }
+    }
+  }
+
+  /** Persist one custom agent draft; settings RPC calls this. */
+  async save(draft: unknown, signal: AbortSignal): Promise<AgentView> {
+    const input = asRecord(draft, 'draft')
+    const idValue = asString(input.id, 'agent.id')
+    if (!ID_PATTERN.test(idValue)) {
+      throw new AgentCatalogError('invalid-agent', 'agent.id may contain only letters, digits, dots, underscores, and hyphens')
+    }
+    if (idValue === RESERVED_NATIVE_AGENT_ID) {
+      throw new AgentCatalogError('invalid-agent', `agent id "${idValue}" is reserved`)
+    }
+    if (this.templates.has(idValue)) {
+      throw new AgentCatalogError('invalid-agent', `agent id "${idValue}" belongs to a built-in template`)
+    }
+    const previous = this.customDefinitions.find((entry) => entry.id === idValue)
+    let definition = normalizeAgent(input, previous)
+    this.validateIdentifier(definition)
+    if (definition.modes.length === 0 || input.modes === undefined
+      || (Array.isArray(input.modes) && input.modes.length === 0)) {
+      const backend = this.backends.get(definition.protocol)
+      if (backend === undefined) {
+        throw new AgentCatalogError('unsupported-protocol', `protocol backend "${definition.protocol}" is not registered`)
+      }
+      const discovered = await backend.probe(definition, signal)
+      const modes = assignProviderIds(definition.id, discovered.modes, previous?.modes ?? [])
+      definition = {
+        ...definition,
+        modes,
+        defaultModeId: previous?.defaultModeId !== undefined
+          && modes.some((mode) => mode.id === previous.defaultModeId)
+          ? previous.defaultModeId
+          : modes[0]?.id,
+      }
+    }
+    this.validateIdentifier(definition)
+    this.validateProviderIds(definition)
+    const next = this.withCustomWith(definition)
+    const entry = (this.ownerContext.fiber as unknown as { entry?: unknown }).entry
+    const editor = this.ownerContext.get('configEditor' as never) as ConfigEditorLike | undefined
+    if (entry === undefined || editor === undefined) {
+      throw new AgentCatalogError(
+        'config-unavailable',
+        'Agent configuration cannot be saved in this profile (configEditor is unavailable).',
+      )
+    }
+    await editor.edit(entry, (current) => ({ ...current, customAgents: next }))
+    this.customRaw = next
+    this.reloadCustomDefinitions()
+    await this.scheduleReconcile()
+    const saved = this.customDefinitions.find((candidate) => candidate.id === definition.id)
+    if (saved === undefined) {
+      throw new AgentCatalogError('internal', `saved agent "${definition.id}" could not be reloaded`)
+    }
+    return this.viewOf(saved, true)
+  }
+
+  private withCustomWith(definition: AgentDefinition): unknown[] {
+    const next: unknown[] = []
+    let replaced = false
+    for (const raw of this.customRaw) {
+      if (isRecord(raw) && raw.id === definition.id) {
+        if (!replaced) {
+          next.push(configOf(definition))
+          replaced = true
+        }
+      } else {
+        next.push(raw)
+      }
+    }
+    if (!replaced) next.push(configOf(definition))
+    return next
+  }
+
+  /** Remove one custom agent definition. Built-in agents are read-only. */
+  async remove(id: string): Promise<void> {
+    if (id === RESERVED_NATIVE_AGENT_ID) {
+      throw new AgentCatalogError('invalid-agent', `agent id "${id}" is reserved`)
+    }
+    if (this.templates.has(id)) {
+      throw new AgentCatalogError('invalid-agent', `agent "${id}" is a built-in template and cannot be removed`)
+    }
+    if (!this.customDefinitions.some((entry) => entry.id === id)) {
+      throw new AgentCatalogError('unknown-agent', `agent "${id}" was not found`)
+    }
+    const next = this.customRaw.filter((raw) => !(isRecord(raw) && raw.id === id))
+    const entry = (this.ownerContext.fiber as unknown as { entry?: unknown }).entry
+    const editor = this.ownerContext.get('configEditor' as never) as ConfigEditorLike | undefined
+    if (entry === undefined || editor === undefined) {
+      throw new AgentCatalogError(
+        'config-unavailable',
+        'Agent configuration cannot be saved in this profile (configEditor is unavailable).',
+      )
+    }
+    await editor.edit(entry, (current) => ({ ...current, customAgents: next }))
+    this.customRaw = next
+    this.reloadCustomDefinitions()
+    await this.scheduleReconcile()
+  }
+
+  private async handleRpc(
+    endpoint: string,
+    payload: unknown,
+    signal: AbortSignal,
+    peer: RpcPeerLike,
+  ): Promise<RpcHandlerResult> {
+    if ((peer.principal as { kind?: string }).kind !== 'owner') {
+      return {
+        ok: false,
+        error: {
+          code: 'permission-denied',
+          message: 'Agent management is available only to the host owner.',
+          details: {},
+        },
+      }
+    }
+    try {
+      if (endpoint === 'list') {
+        return { ok: true, value: { agents: await this.list() } }
+      }
+      if (endpoint === 'probe') {
+        return { ok: true, value: await this.probe(payload, signal) }
+      }
+      if (endpoint === 'save') {
+        return { ok: true, value: { agent: await this.save(payload, signal) } }
+      }
+      if (endpoint === 'remove') {
+        const id = asString(asRecord(payload, 'payload').id, 'id')
+        await this.remove(id)
+        return { ok: true, value: { removed: id } }
+      }
+      return {
+        ok: false,
+        error: { code: 'unknown-endpoint', message: `unknown agent catalog endpoint "${endpoint}"`, details: {} },
+      }
+    } catch (error) {
+      const code = error instanceof AgentCatalogError ? error.code : 'agent-catalog/internal'
+      return {
+        ok: false,
+        error: { code, message: errorMessage(error), details: {} },
+      }
+    }
+  }
+}
+
+/**
+ * Keep TypeScript aware of the context property without changing the runtime
+ * service registration (`agentCatalog`).
+ */
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    agentCatalog: AgentCatalogService
+  }
+}
+
+export type { AgentBackend, AgentDraft, AgentTemplate, AgentView }

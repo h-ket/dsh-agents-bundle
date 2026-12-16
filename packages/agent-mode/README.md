@@ -1,37 +1,43 @@
 # dsh-agent-mode
 
-Reversible Agent → Mode → Model overlay for the DSH Web composer.
+Generic Agent Mode UI for the DSH Web composer, plus the Settings → Agents management page.
 
 ## What it does
 
-It overlays the two shipped composer seats with native-looking chips:
+The client plugin reads Agent/Mode metadata from the Host `/dsh-agents` RPC channel and overlays the shipped composer controls:
 
-- `conversation.input.right` / id `agent-mode`: **Agent** (DSH / DevEco Code) and **Mode**, right-aligned before the submit action. Mode lists DSH presets for DSH, or Plan / Build / Ask / Goal for DevEco Code.
-- `conversation.input.left` / id `agent-preset` (priority `-1`): a no-op that hides the shipped left preset chip while the Agent/Mode control is on the right.
-- `conversation.input.model` (priority `-1`): **Model**. It lists native DSH provider models for DSH, or only the selected DevEco mode's models for DevEco Code.
-- `conversation.hero.agentPreset` (priority `-1`): the shipped new-conversation hero preset chip is hidden while this plugin is active; the composer's Agent/Mode control is the single entry. The shipped chip returns when the plugin unloads.
-- `conversation.session.header.actions` / id `agent-preset` (priority `-1`): the shipped session-header preset label is hidden while this plugin is active, so a fixed "标准模式" label does not appear above the conversation.
+- `conversation.input.right` / id `agent-mode`: **Agent** and **Mode** chips;
+- `conversation.input.left` / id `agent-preset` (priority `-1`): hides the shipped preset chip;
+- `conversation.input.model` (priority `-1`): **Model** chip;
+- `conversation.hero.agentPreset` (priority `-1`): hides the shipped new-conversation preset chip;
+- `conversation.session.header.actions` / id `agent-preset` (priority `-1`): hides the shipped header preset label;
+- `settings.section` / id `agents` (order 25): Settings → Agents page.
 
-Selecting DevEco Code switches the session to the selected DevEco provider route and a default DevEco model. The Mode chip then lists the four DevEco ACP modes; changing it switches the same ACP session's mode. The Model chip is scoped to the selected DevEco route.
+The Agent menu contains DSH Native, Agents provided by installed Agent packages, and locally added ACP agents. DSH Native uses DSH presets as its modes; external agents use modes from the catalog. Provider ownership comes from catalog metadata, never from a provider-name prefix. Models are grouped by provider, with any `provider/` prefix removed from row and trigger labels.
 
-Models are grouped by provider in the menu, like the shipped DSH model menu. For external agents, a model id with a `provider/model` prefix is shown under that provider; otherwise its provider route name is used. The provider prefix is removed from each row and from the trigger label, because the provider group heading already carries it.
+The custom Model menu keeps the shipped two-level structure: trigger shows the model and current effort, the root has Model and Effort rows, and each drills into its own list.
 
-Agent mutability follows the chosen session state: Agent is fixed after the first turn. DSH Native keeps its preset/Mode fixed (Mode chip disabled); DevEco Code keeps its ACP mode switchable. Model selection remains moveable for both agents.
+## Agent management page
 
-A locked control is rendered as a static block with normal text colour and no chevron; it is not a dimmed disabled button.
+Settings → Agents lists Agents provided by installed packages and locally added Agents in one list. There is no built-in/external label and no enable/disable switch. DSH Native is not shown on this page. Local agents can be added, tested, edited, and removed; package-provided agents follow their bundle lifecycle. In the merged release bundle, DevEco Code is part of the `agent-deveco` sub-bundle and is removed only with the whole `DSH Agents` bundle. The form edits name, description, ACP launch command/arguments, working directory and discovered modes. “Test connection” asks the Host to open a temporary ACP session and return modes/models; saving without a test probes automatically. Existing launch environment and shell fields are preserved but are not editable in v0.1.1.
+
+The page uses DSH's `settings.section` slot, `ctx.locale` (zh/en), and theme tokens. All writes go through the Host catalog RPC; the client never edits the profile directly. The management RPC is owner-only.
+
+## Lifecycle and reversibility
+
+Both composer overlays use lower priority than shipped entries; unloading this plugin restores the shipped controls. The Settings page disappears when the plugin unloads. Agent definitions and active runtimes live in the Host `dsh-agent-catalog` plugin; removing that plugin removes all of its provider routes and closes its external sessions.
+
+The Agent is fixed after the first turn. DSH Native also locks its Mode/Preset after the first turn; external agents keep their ACP mode switchable. Model selection remains movable.
 
 Within a session, switching Agent or Mode reuses the last model and reasoning effort selected for the target Agent when the target model supports it; otherwise the target model's default effort is used. New sessions still follow DSH's current default model/effort.
 
-The controls measure the composer row and collapse in this order when space runs out: **Model first**, then **Mode**, finally **Agent**. Each control keeps its icon and loses its label only when that stage is needed to keep the trailing group on one line; wider rows restore labels in reverse order. Accessibility names stay on the controls.
-
-## Reversibility
-
-Both registrations use a lower priority than the shipped entries; the shipped preset and model controls render again as soon as this plugin unloads. The plugin adds no Host state and does not modify DSH files. `ctx.modelDirectories`, `ctx.sessions`, and `ctx.remote.agentPresets` are used read/write through their public client faces.
+The controls measure the composer row and collapse in this order when space runs out: **Model first**, then **Mode**, finally **Agent**. Accessibility names stay on the controls.
 
 ## Limitations
 
-- The custom model menu follows the shipped two-level format: the trigger shows the model and current effort, the root menu has Model and Effort rows, and each drills into its own list. It does not reproduce the shipped search field. `/model` remains the shipped command.
-- The custom Model menu is a UI overlay, not the shipped model component.
+- Agents are ACP-only in v0.1.1; environment variables, secrets, icons and shell selection are not editable from Settings.
+- Package-provided agents cannot be edited or removed from Settings; in the merged release, DevEco is removed only by uninstalling the entire `DSH Agents` bundle. Add a local Agent if a different command is needed.
+- Editing or removing an active local agent closes that agent's existing ACP sessions.
+- The custom Model menu is an overlay, not the shipped model component; it does not reproduce the shipped search field. `/model` remains the shipped command.
 - Agent locking is UI-level only; other model-selection surfaces can still switch providers across Agents.
-- The DevEco provider prefix is hard-coded as `deveco-`; custom runtime ids are not recognized by this UI yet.
-- UI text is not localized yet.
+- The new Settings page is localized zh/en; older composer chip labels remain English.

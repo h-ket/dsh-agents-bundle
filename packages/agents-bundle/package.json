@@ -1,6 +1,6 @@
 {
   "name": "dsh-agents-bundle",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "DSH Agents install entry: pluggable external agent runtimes for DeepSeek Harness.",
   "type": "module",
   "license": "MIT",
@@ -24,11 +24,11 @@
     "README.md"
   ],
   "dependencies": {
-    "dsh-agent-deveco": "workspace:*",
+    "dsh-agent-catalog": "workspace:*",
     "dsh-agent-mode": "workspace:*",
     "dsh-agent-runtime": "workspace:*"
   },
   "scripts": {
-    "test": "node --test --test-isolation=none test/bundle.test.mjs"
+    "test": "node --test --test-isolation=none test/bundle.test.mjs test/release.test.mjs"
   }
 }

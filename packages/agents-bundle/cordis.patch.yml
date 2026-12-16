@@ -1,9 +1,8 @@
-# DSH Agents install entry.
-# The core runtime registry is shared; agent rows register one runtime each.
+# DSH Agents core sub-bundle: shared runtime registry, Agent catalog, and Agent UI.
 - insert:
     - id: agent-runtime
       name: dsh-agent-runtime
-    - id: agent-deveco
-      name: dsh-agent-deveco
+    - id: agent-catalog
+      name: dsh-agent-catalog
     - id: agent-mode
       name: dsh-agent-mode

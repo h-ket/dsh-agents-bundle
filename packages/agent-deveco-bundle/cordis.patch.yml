@@ -1,0 +1,5 @@
+# DevEco Code agent sub-bundle in release composition (standalone bundle in
+# development). It uses the catalog and runtime from the core sub-bundle.
+- insert:
+    - id: agent-deveco
+      name: dsh-agent-deveco

@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.1.1] - 2026-12-16
+
+本版本把 v0.1 的 DevEco 单例原型重构为**接口驱动的 Agent catalog**，并加入 Settings Agent 管理页和本地添加 ACP Agent 能力。开发期核心与 DevEco 保持独立 bundle；默认发布 staging 把两者组合为单一 `dsh-agents-bundle`，内部保留显式的 `core` / `agent-deveco` 子 bundle 分界。
+
+### 新增
+
+- `dsh-agent-catalog`：通用 Host catalog 服务，负责 Agent 定义、Agent 包提供的定义与本地定义、协议 backend、运行时与 provider 路由生命周期，以及 owner-only `/dsh-agents` RPC。
+  - 默认 ACP backend：模式、模型、思考档位探测；每个模式生成一个 DSH provider 路由；同一 Agent 共用 runtime session。
+  - 本地 Agent 定义通过 `configEditor` 写入 volatile `customAgents` 配置；配置或包定义变化只重建受影响的 Agent。没有 enabled/disabled 状态。
+  - RPC 支持 `list` / `probe` / `save` / `remove`，列表/保存/删除通过 Host `connection.rpc` 与客户端通信。
+- Settings → **Agents** 页面（`dsh-agent-mode` 通过 `settings.section` 注册）：统一列出 Agent 包提供的 Agent 和本地 Agent；没有内置/外部分类，没有启用开关，不列出 DSH Native；本地 Agent 可添加、测试连接、编辑、删除。
+- `dsh-agent-mode` 改为通用 catalog 驱动的 composer UI：移除 `deveco-` 前缀识别和所有 DevEco 硬编码；Agent/Mode/Provider 归属来自 catalog 元数据。
+- `dsh-agent-deveco` 缩为 Agent 包：名称、默认命令、Plan/Build/Ask/Goal 模式、`deveco-*` provider id；保留 `__deveco_current__` 兜底 id。
+- 新增 `dsh-agent-deveco-bundle` 作为开发期独立 bundle；默认发布 staging 输出单一 `dsh-agents-bundle`，顶层 `dsh.bundle.patch` 引用 `subbundles/core/cordis.patch.yml` 和 `subbundles/agent-deveco/cordis.patch.yml`，并生成 `subbundles.json` 与各自的 `bundle.json`。`--split` 仍可生成两个开发用 bundle。
+- 新增 Host catalog、客户端 catalog 派生/store 和发布/split staging 组合测试；总测试数 41。
+
+### 行为变化
+
+- DSH provider 路由由 `dsh-agent-catalog` 根据 AgentDefinition 生成；DevEco 的四个 legacy provider id 保持不变，已有会话继续有效。
+- 本地 Agent 的 provider id 由 catalog 生成并在配置中持久化；删除或改名 Agent 时应保留 provider id 以维持会话兼容。
+- 编辑或删除正在使用的本地 Agent 会关闭该 Agent 的 ACP 会话；未改变的 Agent 不受影响。
+- 发布包中的 DevEco Code 条目在 Settings 中不可编辑或删除，随整个 `DSH Agents` bundle 安装、卸载和升级；子 bundle 不能单独安装、卸载或启停。本地 Agent 的环境变量、密钥、图标和 shell 编辑未在 v0.1.1 UI 提供，已有 launch 字段会保留。
+- DevEco fallback model 的显示名改为 `Current DevEco Code model`，id 仍为 `__deveco_current__`。
+
+### 已知限制
+
+- 本地 Agent 仅支持 ACP；非 ACP 协议 backend、Secret 管理、按模式的模型目录探测留待后续版本。
+- `/dsh-agents` 使用低于生成 typed remote 的 connection RPC；DSH 升级时需要回归。
+- Settings 页面、本地 Agent 流程和合并后的单 bundle 发布结构尚未完成本机 DSH 实机验收；需要更新单一 `dsh-agents-bundle`、移除旧的独立 `dsh-agent-deveco-bundle`（如已安装）并完整重启 DSH 后，按 `docs/acceptance-checklist.md` 验证。仅重新加载客户端页面的旧 DSH 进程会缺少新 Host 行，Settings 页面会报 `/dsh-agents/list` HTTP 405。
+
 ## [0.1.0] - 2026-12-15
 
 首个版本。它是“多 Agent 可插拔 DSH 宿主”通用目标的**单例实现**：唯一接入的专用 Agent 为 DevEco Code，DSH Native 作为原生对照分支保留。
