@@ -5,7 +5,7 @@ import { AcpAgentRuntime, InProcessAcpTransport } from '../dist/index.js'
 
 const cwd = process.cwd()
 
-function createFakeAgent() {
+function createFakeAgent({ resume = true, load = true } = {}) {
   const state = {
     mode: 'build',
     model: 'model-a',
@@ -63,12 +63,35 @@ function createFakeAgent() {
   const app = agent({ name: 'fake-acp-agent' })
     .onRequest(methods.agent.initialize, () => ({
       protocolVersion: 1,
-      agentCapabilities: { loadSession: false },
+      agentCapabilities: {
+        loadSession: load,
+        ...(resume ? { sessionCapabilities: { resume: {} } } : {}),
+      },
       agentInfo: { name: 'Fake ACP Agent', version: '0.1.0' },
       authMethods: [],
     }))
     .onRequest(methods.agent.session.new, () => ({
       sessionId: 'fake-session-1',
+      modes: {
+        currentModeId: state.mode,
+        availableModes: [
+          { id: 'build', name: 'Build', description: 'Build and verify' },
+          { id: 'plan', name: 'Plan', description: 'Plan without edits' },
+        ],
+      },
+      configOptions: syncOptions(),
+    }))
+    .onRequest(methods.agent.session.resume, () => ({
+      modes: {
+        currentModeId: state.mode,
+        availableModes: [
+          { id: 'build', name: 'Build', description: 'Build and verify' },
+          { id: 'plan', name: 'Plan', description: 'Plan without edits' },
+        ],
+      },
+      configOptions: syncOptions(),
+    }))
+    .onRequest(methods.agent.session.load, () => ({
       modes: {
         currentModeId: state.mode,
         availableModes: [
@@ -289,6 +312,7 @@ test('setMode and cancel reach the ACP agent', async () => {
   assert.equal(start.value.type, 'turn/start')
 
   await runtime.cancel(session.id)
+  await new Promise((resolve) => setImmediate(resolve))
   assert.equal(fake.state.cancelled, true)
 
   const tail = []
@@ -300,4 +324,84 @@ test('setMode and cancel reach the ACP agent', async () => {
 
   await runtime.dispose()
   assert.equal((await runtime.health()).status, 'unavailable')
+})
+
+test('resumes an ACP session after reconnecting and applies requested options', async () => {
+  const fake = createFakeAgent()
+  const first = new AcpAgentRuntime({
+    id: 'fake-acp',
+    displayName: 'Fake ACP',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  const created = await first.createSession({
+    cwd,
+    mode: 'build',
+    model: 'model-a',
+    reasoningEffort: 'medium',
+  })
+  assert.ok(first.descriptor.capabilities.includes('resume'))
+  await first.dispose()
+
+  const second = new AcpAgentRuntime({
+    id: 'fake-acp',
+    displayName: 'Fake ACP',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  assert.equal(second.descriptor.capabilities.includes('resume'), false)
+  const resumed = await second.resumeSession(created.id, {
+    cwd,
+    mode: 'plan',
+    model: 'model-b',
+    reasoningEffort: 'high',
+  })
+  assert.equal(resumed.id, created.id)
+  assert.equal(resumed.mode, 'plan')
+  assert.equal(resumed.model, 'model-b')
+  assert.equal(resumed.reasoningEffort, 'high')
+  assert.equal(fake.state.mode, 'plan')
+  assert.equal(fake.state.model, 'model-b')
+  assert.equal(fake.state.effort, 'high')
+  assert.ok(second.descriptor.capabilities.includes('resume'))
+
+  const events = []
+  for await (const event of second.prompt(resumed.id, { text: 'hello again' })) {
+    events.push(event)
+  }
+  assert.equal(events.find((event) => event.type === 'text/delta')?.text, 'hello from fake ACP')
+  await second.dispose()
+})
+
+test('falls back to session/load when resume is not advertised', async () => {
+  const fake = createFakeAgent({ resume: false, load: true })
+  const first = new AcpAgentRuntime({
+    id: 'fake-acp-load',
+    displayName: 'Fake ACP Load',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  const created = await first.createSession({ cwd })
+  await first.dispose()
+
+  const second = new AcpAgentRuntime({
+    id: 'fake-acp-load',
+    displayName: 'Fake ACP Load',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  const resumed = await second.resumeSession(created.id, { cwd })
+  assert.equal(resumed.id, created.id)
+  assert.ok(second.descriptor.capabilities.includes('resume'))
+  await second.dispose()
+})
+
+test('rejects resume when the ACP agent supports neither resume nor load', async () => {
+  const fake = createFakeAgent({ resume: false, load: false })
+  const runtime = new AcpAgentRuntime({
+    id: 'fake-acp-no-resume',
+    displayName: 'Fake ACP No Resume',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  await assert.rejects(
+    runtime.resumeSession('fake-session-1', { cwd }),
+    (error) => error instanceof Error && error.code === 'CAPABILITY_UNSUPPORTED',
+  )
+  await runtime.dispose()
 })

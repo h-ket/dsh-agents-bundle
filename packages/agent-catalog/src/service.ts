@@ -23,6 +23,7 @@ import {
 } from './types.js'
 import { acpAgentBackend } from './acp-backend.js'
 import { resolveDshCwd, resolveDshPermission } from './dsh-context.js'
+import { AgentSessionBindingStore } from './session-bindings.js'
 
 /** Base-class name for validation and RPC failures. */
 class AgentCatalogError extends Error {
@@ -368,6 +369,7 @@ export class AgentCatalogService extends Service {
   private customDefinitions: AgentDefinition[] = []
   private seededDefaults = new Set<string>()
   private readonly probeTimeoutMs: number
+  private readonly sessionBindings: AgentSessionBindingStore
   private queue: Promise<void> = Promise.resolve()
   private disposed = false
 
@@ -381,6 +383,7 @@ export class AgentCatalogService extends Service {
       throw new AgentCatalogError('invalid-config', 'probeTimeoutMs must be a positive number')
     }
     this.probeTimeoutMs = probeTimeout
+    this.sessionBindings = new AgentSessionBindingStore(ownerContext)
     this.registerBackendInternal(acpAgentBackend, false)
     this.customRaw = [...(readField<readonly unknown[]>(config.customAgents) ?? [])]
     this.seededDefaults = readStringSet(config.seededDefaults)
@@ -536,6 +539,7 @@ export class AgentCatalogService extends Service {
     return {
       resolveCwd: (dshSessionId) => resolveDshCwd(this.ownerContext, dshSessionId),
       resolvePermission: (event, context) => resolveDshPermission(this.ownerContext, event, context),
+      sessionBindings: this.sessionBindings,
     }
   }
 
@@ -676,11 +680,15 @@ export class AgentCatalogService extends Service {
     const active = [...this.active.values()]
     this.active.clear()
     await Promise.allSettled(active.map((entry) => this.unregister(entry)))
+    await this.sessionBindings.dispose()
   }
 
   /** Resolve the view for one active or configured agent. */
   private viewOf(definition: AgentDefinition): AgentView {
     const error = this.errors.get(definition.id)
+    const template = this.templates.get(definition.id)
+    const canResetToDefault = template !== undefined
+      && JSON.stringify(configOf(template)) !== JSON.stringify(configOf(definition))
     return {
       id: definition.id,
       name: definition.name,
@@ -696,6 +704,7 @@ export class AgentCatalogService extends Service {
       ...(definition.metadata === undefined ? {} : { metadata: definition.metadata }),
       ...(definition.modelContextWindow === undefined ? {} : { contextWindow: definition.modelContextWindow }),
       ...(definition.discoverModels === undefined ? {} : { discoverModels: definition.discoverModels }),
+      ...(canResetToDefault ? { canResetToDefault: true } : {}),
     }
   }
 
@@ -976,6 +985,43 @@ export class AgentCatalogService extends Service {
     return restored
   }
 
+  /** Replace one Agent with the currently registered package default, in place. */
+  async resetDefault(id: string): Promise<AgentView> {
+    if (id === RESERVED_NATIVE_AGENT_ID) {
+      throw new AgentCatalogError('invalid-agent', `agent id "${id}" is reserved`)
+    }
+    const template = this.templates.get(id)
+    if (template === undefined) {
+      throw new AgentCatalogError('unknown-agent', `agent "${id}" has no package default to reset to`)
+    }
+    const next = [...this.customRaw]
+    const index = next.findIndex((raw) => isRecord(raw) && raw.id === id)
+    const config = configOf(template)
+    if (index >= 0) next[index] = config
+    else next.push(config)
+    const nextSeeded = new Set(this.seededDefaults)
+    nextSeeded.add(id)
+    const seededChanged = nextSeeded.size !== this.seededDefaults.size
+    const entry = (this.ownerContext.fiber as unknown as { entry?: unknown }).entry
+    const editor = this.ownerContext.get('configEditor' as never) as ConfigEditorLike | undefined
+    if (entry === undefined || editor === undefined) {
+      throw new AgentCatalogError(
+        'config-unavailable',
+        'Agent configuration cannot be saved in this profile (configEditor is unavailable).',
+      )
+    }
+    await editor.edit(entry, (current) => ({
+      ...current,
+      customAgents: next,
+      ...(seededChanged ? { seededDefaults: [...nextSeeded] } : {}),
+    }))
+    this.customRaw = next
+    this.seededDefaults = nextSeeded
+    this.reloadCustomDefinitions()
+    await this.scheduleReconcile()
+    return this.viewOf(this.customDefinitions.find((definition) => definition.id === id) ?? template)
+  }
+
   private async handleRpc(
     endpoint: string,
     payload: unknown,
@@ -1009,6 +1055,10 @@ export class AgentCatalogService extends Service {
       }
       if (endpoint === 'restoreDefaults') {
         return { ok: true, value: { restored: await this.restoreDefaults() } }
+      }
+      if (endpoint === 'resetDefault') {
+        const id = asString(asRecord(payload, 'payload').id, 'id')
+        return { ok: true, value: { agent: await this.resetDefault(id) } }
       }
       return {
         ok: false,

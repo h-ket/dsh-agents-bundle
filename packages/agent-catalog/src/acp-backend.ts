@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import type { RuntimeCapability, RuntimeModel } from 'dsh-agent-runtime'
 import { AcpAgentRuntime, StdioAcpTransport } from 'dsh-runtime-acp'
@@ -41,6 +42,21 @@ function currentFallbackModel(definition: AgentDefinition): RuntimeLlmModel {
     description: 'Keep the model currently configured in the external agent.',
     runtimeModelId: null,
   }
+}
+
+function sessionFingerprintOf(definition: AgentDefinition): string {
+  const env = Object.entries(definition.launch.env ?? {}).sort(([left], [right]) => (
+    left < right ? -1 : left > right ? 1 : 0
+  ))
+  return createHash('sha256').update(JSON.stringify({
+    protocol: definition.protocol,
+    platform: process.platform,
+    command: definition.launch.command,
+    args: definition.launch.args,
+    cwd: definition.launch.cwd ?? null,
+    env,
+    shell: definition.launch.shell ?? null,
+  })).digest('hex')
 }
 
 function errorDetails(error: unknown): string[] {
@@ -174,6 +190,12 @@ async function activateAcpAgent(
       : { contextWindow: definition.modelContextWindow }),
     resolveCwd: context.resolveCwd,
     resolvePermission: context.resolvePermission,
+    ...(context.sessionBindings === undefined
+      ? {}
+      : {
+          sessionBindings: context.sessionBindings,
+          sessionFingerprint: sessionFingerprintOf(definition),
+        }),
     ...(definition.discoverModels === false
       ? {}
       : {

@@ -40,6 +40,8 @@ class ScriptedRuntime {
       { type: 'text/delta', text: 'hello' },
     ]
     this.created = []
+    this.resumed = []
+    this.resumeError = undefined
     this.prompts = []
     this.modeChanges = []
     this.modelChanges = []
@@ -64,6 +66,19 @@ class ScriptedRuntime {
       status: 'ready',
       ...(options.mode === undefined ? {} : { mode: options.mode }),
       ...(options.model === undefined ? {} : { model: options.model }),
+    }
+  }
+
+  async resumeSession(sessionId, options = {}) {
+    if (this.resumeError !== undefined) throw this.resumeError
+    this.resumed.push({ sessionId, options })
+    return {
+      id: sessionId,
+      runtimeId: 'scripted',
+      cwd: options.cwd ?? '/workspace/project',
+      status: 'ready',
+      mode: 'build',
+      model: 'model-a',
     }
   }
 
@@ -427,4 +442,160 @@ test('closes runtime sessions on dispose', async () => {
   })
   await adapter.dispose()
   assert.deepEqual(runtime.closed, ['rt-1'])
+})
+
+test('stores and resumes DSH session bindings across adapter instances', async () => {
+  const saved = new Map()
+  const sessionBindings = {
+    load: (id) => saved.get(id),
+    save: (id, binding) => { saved.set(id, binding) },
+    remove: (id) => { saved.delete(id) },
+  }
+  const runtime1 = new ScriptedRuntime()
+  const adapter1 = createAdapter(runtime1, {
+    sessionBindings,
+    sessionFingerprint: 'fp-1',
+  })
+  await collect(adapter1, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-binding',
+    messages: [userMessage('first')],
+  })
+  assert.deepEqual(saved.get('dsh-binding'), {
+    runtimeId: 'scripted',
+    runtimeSessionId: 'rt-1',
+    cwd: '/workspace/project',
+    fingerprint: 'fp-1',
+  })
+
+  const runtime2 = new ScriptedRuntime()
+  const adapter2 = createAdapter(runtime2, {
+    sessionBindings,
+    sessionFingerprint: 'fp-1',
+  })
+  await collect(adapter2, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-binding',
+    messages: [userMessage('second')],
+  })
+  assert.equal(runtime2.created.length, 0)
+  assert.deepEqual(runtime2.resumed, [{
+    sessionId: 'rt-1',
+    options: { cwd: '/workspace/project' },
+  }])
+  assert.deepEqual(runtime2.prompts.map((prompt) => prompt.text), ['second'])
+})
+
+test('does not persist bindings for runtimes without resume support', async () => {
+  const saved = new Map()
+  const runtime = new ScriptedRuntime()
+  runtime.descriptor.capabilities = ['session']
+  const adapter = createAdapter(runtime, {
+    sessionBindings: {
+      load: (id) => saved.get(id),
+      save: (id, binding) => { saved.set(id, binding) },
+    },
+    sessionFingerprint: 'fp-1',
+  })
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-no-resume',
+    messages: [userMessage('hello')],
+  })
+  assert.equal(runtime.created.length, 1)
+  assert.equal(saved.size, 0)
+})
+
+test('keeps the saved binding after a retryable resume failure', async () => {
+  const binding = {
+    runtimeId: 'scripted',
+    runtimeSessionId: 'rt-old',
+    cwd: '/workspace/project',
+    fingerprint: 'fp-1',
+  }
+  const saved = new Map([['dsh-retry', binding]])
+  const runtime = new ScriptedRuntime()
+  runtime.resumeError = new Error('transient connection failure')
+  const adapter = createAdapter(runtime, {
+    sessionBindings: {
+      load: (id) => saved.get(id),
+      save: (id, value) => { saved.set(id, value) },
+      remove: (id) => { saved.delete(id) },
+    },
+    sessionFingerprint: 'fp-1',
+  })
+  await assert.rejects(
+    () => collect(adapter, {
+      provider: 'scripted-build',
+      model: 'model-a',
+      sessionId: 'dsh-retry',
+      messages: [userMessage('hello')],
+    }),
+    (error) => error instanceof LlmError
+      && error.code === 'RUNTIME_RESUME_FAILED'
+      && /kept for retry/.test(error.message),
+  )
+  assert.deepEqual(saved.get('dsh-retry'), binding)
+  assert.equal(runtime.created.length, 0)
+
+  runtime.resumeError = undefined
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-retry',
+    messages: [userMessage('retry')],
+  })
+  assert.equal(runtime.created.length, 0)
+  assert.equal(runtime.resumed[0]?.sessionId, 'rt-old')
+})
+
+test('clears a definitively dead binding and creates a new session on the next turn', async () => {
+  const binding = {
+    runtimeId: 'scripted',
+    runtimeSessionId: 'rt-dead',
+    cwd: '/workspace/project',
+    fingerprint: 'fp-1',
+  }
+  const saved = new Map([['dsh-dead', binding]])
+  const runtime = new ScriptedRuntime()
+  runtime.resumeError = Object.assign(new Error('session missing'), { code: 'SESSION_NOT_FOUND' })
+  const adapter = createAdapter(runtime, {
+    sessionBindings: {
+      load: (id) => saved.get(id),
+      save: (id, value) => { saved.set(id, value) },
+      remove: (id) => { saved.delete(id) },
+    },
+    sessionFingerprint: 'fp-1',
+  })
+  await assert.rejects(
+    () => collect(adapter, {
+      provider: 'scripted-build',
+      model: 'model-a',
+      sessionId: 'dsh-dead',
+      messages: [userMessage('hello')],
+    }),
+    (error) => error instanceof LlmError
+      && error.code === 'RUNTIME_RESUME_FAILED'
+      && /cleared/.test(error.message),
+  )
+  assert.equal(saved.has('dsh-dead'), false)
+  assert.equal(runtime.created.length, 0)
+
+  runtime.resumeError = undefined
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-dead',
+    messages: [userMessage('start again')],
+  })
+  assert.equal(runtime.created.length, 1)
+  assert.deepEqual(saved.get('dsh-dead'), {
+    runtimeId: 'scripted',
+    runtimeSessionId: 'rt-1',
+    cwd: '/workspace/project',
+    fingerprint: 'fp-1',
+  })
 })

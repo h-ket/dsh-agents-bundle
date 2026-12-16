@@ -1,12 +1,12 @@
-# DSH Agents v0.1.2 验收清单
+# DSH Agents v0.1.3 验收清单
 
-当前安装包：单一 release `dist/local/dsh-agents-bundle`（`0.1.2`），顶层 patch 由 `subbundles/core` 和 `subbundles/agent-deveco` 组成。开发期可用 `--split` 生成独立 bundle。
+当前安装包：单一 release `dist/local/dsh-agents-bundle`（`0.1.3`），顶层 patch 由 `subbundles/core` 和 `subbundles/agent-deveco` 组成。开发期可用 `--split` 生成独立 bundle。
 
-本版本在 v0.1.1 基础上补齐“从安装插件到收到第一条回复”的初始化流程、所有 Agent 的 Test connection、包默认定义首次种入本地定义表、手动恢复包默认 Agent、探测超时/取消和元数据编辑不中断会话。开发期按独立 bundle 维护，发布期合并为一个 DSH bundle 并保留显式子 bundle 边界；Agent 管理没有内置/外部分类，也没有启用开关。
+本版本在 v0.1.2 基础上聚焦“现有 Agent 可持续使用”：ACP 会话绑定持久化与跨重启恢复、非敏感环境变量与系统 shell 编辑、包默认 Agent 原位 Reset、缺失默认 Agent Restore，以及原有初始化引导、测试连接和统一 Agent 管理。开发期按独立 bundle 维护，发布期合并为一个 DSH bundle 并保留显式子 bundle 边界；Agent 管理没有内置/外部分类，也没有启用开关。
 
 ## 自动化基线
 
-- [ ] 运行 `node scripts/workspace.mjs verify`，当前基线为 **47 个测试通过**。
+- [ ] 运行 `node scripts/workspace.mjs verify`，当前基线为 **57 个测试通过**。
 - [ ] 运行 `node scripts/stage-local-bundle.mjs`，确认 `dist/local` 只有一个 `dsh-agents-bundle`，且存在 `subbundles.json`、`subbundles/core/bundle.json`、`subbundles/agent-deveco/bundle.json` 与对应 patch 文件。
 - [ ] 运行 `node scripts/stage-local-bundle.mjs --split` 时，才生成独立的 `dsh-agents-bundle` 和 `dsh-agent-deveco-bundle`；验收结束后重新运行默认 release staging。
 - [ ] 自动化不启动真实 DevEco CLI；真实会话、GUI 和审批仍需要在 DSH 里手工验收。
@@ -57,17 +57,22 @@
 - [ ] 列表包含由 `agent-deveco` 默认定义种入的 `DevEco Code` 和本地添加的 Agent；不显示 DSH Native。
 - [ ] 页面没有“内置/自定义”分类标签，没有“已启用/已禁用”状态标签，也没有启用/禁用开关。
 - [ ] 页面没有 `transport failure ... HTTP 405` 加载错误；刷新后仍能列出 Agent。
-- [ ] 所有 Agent 行（包括 `DevEco Code`）都有 **Test connection**、**Edit** 和 **Remove** 按钮；没有只读行。
+- [ ] 所有 Agent 行（包括 `DevEco Code`）都有 **Test connection**、**Edit** 和 **Remove** 按钮；没有只读行。只有已修改且存在包默认定义的 Agent 额外显示 **Reset to default**。
 - [ ] 在 DevEco Code 行点击 Test connection，结果在行内显示；再次点击可以重新测试。
-- [ ] 点击 DevEco Code 的 Edit，修改名称/描述并保存；Agent 菜单标签更新，原 provider id 保持稳定。
+- [ ] 点击 DevEco Code 的 Edit，修改名称/描述并保存；Agent 菜单标签更新，原 provider id 保持稳定；行上出现 **Reset to default**。
+- [ ] 点击 DevEco Code 的 **Reset to default** 并确认，名称/描述/模式恢复为包默认定义；Agent id 与 `deveco-*` provider id 保持稳定；已有会话可能中断的提示出现。
 - [ ] 点击 DevEco Code 的 Remove 后该行及 provider 路由消失；完整重启 DSH 后不会因为 `agent-deveco` 子 bundle 仍安装而自动重新出现。
 - [ ] 点击工具栏 **Restore package defaults / 恢复包默认 Agent**，DevEco Code 行重新出现且 provider 路由恢复；已有或已编辑的其他 Agent 保持不变。
-- [ ] 编辑 DevEco Code 后先 Remove，再 Restore package defaults，可恢复到包默认定义（名称、命令、模式和 provider id）。
+- [ ] 已修改的 Agent 用行级 Reset 恢复；被删除的 Agent 用工具栏 Restore 恢复；Restore 不覆盖仍存在的 Agent。
 - [ ] 点击 **Add agent**，填写名称、`deveco`、参数 `acp`，点击 **Test connection** 能显示发现到的模式/模型数量。
+- [ ] 在编辑表单中填写环境变量（每行一个 `NAME=value`，支持空行/`#` 注释）并选择 shell 模式（自动/开启/关闭）；Test connection 使用该配置，保存后刷新与完整重启 DSH 后配置仍在。
+- [ ] 环境变量行缺少 `=`、变量名为空/含空格或变量名重复时，表单显示校验错误且不会保存。
+- [ ] 修改环境变量或 shell 模式会重置已发现模式；直接保存时自动重新探测，取消“会话可能中断”确认后不保存。
+- [ ] 表单提示不要填写密钥；密钥环境变量不在本版本 UI 范围内。
 - [ ] 保存后本地 Agent 出现在 composer 的 Agent 菜单中，模型 provider 组也能看到。
 - [ ] 关闭 Settings、刷新页面，本地 Agent 仍然存在；完整重启 DSH 后仍然存在。
 - [ ] 编辑 Agent 的显示名称/描述并保存，Agent 菜单标签更新；保存时不弹出重启确认；有活动会话时 ACP 会话不中断。
-- [ ] 只修改 Agent 的名称/描述/默认模式，不重建 runtime；修改命令、参数、cwd 或模式时才弹出“会话可能中断”确认，取消后不保存。
+- [ ] 只修改 Agent 的名称/描述/默认模式，不重建 runtime；修改命令、参数、cwd、环境变量、shell、模式或上下文时才弹出“会话可能中断”确认，取消后不保存。
 - [ ] 删除本地 Agent 后，其 provider 路由、runtime 和 Agent 菜单入口消失。
 - [ ] 测试一个无效命令时，页面显示错误，不崩溃，也不影响现有 Agent。
 - [ ] 编辑表单的 Test connection 在测试中可取消/超时并显示可读错误；取消后表单恢复可编辑。
@@ -96,6 +101,16 @@
 - [ ] DSH 会话标题如果退化，确认只是原生标题辅助调用被拒，不影响主线对话。
 - [ ] 在 Host 允许 `deveco-*` 路由的前提下，测试父代理通过 `provider="deveco-plan"` + DevEco 模型启动子代理。
 
+## 会话连续性（v0.1.3）
+
+- [ ] 在 DevEco Code 会话中发送一条包含可回忆暗号的消息并收到回复（例如“记住暗号：蓝鲸，只回复已记住”）。
+- [ ] 完整退出 DSH 并确认进程结束后重新启动 DSH；打开同一会话，追问暗号是什么，回复应体现上一轮 ACP 上下文，而不是空会话或新建外部会话。
+- [ ] 会话恢复后继续切换 Mode、Model、Effort 并发送消息成功；不得出现恢复后的更新路由丢失或回复挂起。
+- [ ] 插件重载或 Agent runtime 重建（不改变启动命令/参数/cwd/env/shell）后，同一 DSH 会话继续时也能恢复 ACP 会话。
+- [ ] 修改 Agent 的启动配置（命令、参数、cwd、env 或 shell）后，旧 DSH 会话使用新配置建立新的外部会话，不复用旧启动配置的绑定；旧上下文不再保证可用。
+- [ ] 若 DevEco 外部会话已不存在，继续旧 DSH 会话时应看到一次可读的恢复失败提示并清理失效绑定；再发送一条消息应建立新外部会话并成功。
+- [ ] DSH 重启后重新发送消息期间没有残留重复的 DevEco ACP 进程；ACP 会话恢复后工具/权限流程仍正常（真实权限流程可另行回归）。
+
 ## 可逆性与卸载
 
 - [ ] 禁用 `dsh-agent-mode` 后：Agent/Mode/Model 覆盖和 Settings Agents 页消失，DSH 原生 Preset/Model/hero Preset/header 标签恢复，无重复控件。
@@ -113,23 +128,25 @@
 - UI 是 slot 覆盖，不是 DSH 核心源码扩展；DSH 升级后若 slot/unit 名称变化需要适配。
 - Agent 锁定只作用于 UI；其他模型选择入口仍可能绕过。
 - Model 菜单没有原生搜索。
-- 本地 Agent 仅支持 ACP；Settings 暂不支持编辑环境变量、密钥、图标或 shell 选项。
+- Agent 仅支持 ACP；Settings 已支持非敏感环境变量和系统 shell 开关（自动/开启/关闭），暂不支持密钥环境变量和图标。
 - Agent 管理页故意没有启用/禁用开关和内置/外部分类；Agent 包默认定义只种入本地定义表一次，之后所有 Agent 由统一添加/编辑/删除管理。
 - release 固定包含 `core` 和 `agent-deveco` 子 bundle，不能单独卸载、安装或启停某个子 bundle；变更组合需要重新构建发布包。
-- 删除种入后的包默认 Agent 不会自动恢复；需要通过工具栏 **Restore package defaults / 恢复包默认 Agent** 手动恢复，恢复只补充缺失项，不覆盖已存在的定义。
-- 只有修改运行相关字段或删除正在使用的 Agent 会关闭该 Agent 的 ACP 会话；只改名称、描述、默认模式不关闭会话。
+- 删除种入后的包默认 Agent 不会自动恢复；需要通过工具栏 **Restore package defaults / 恢复包默认 Agent** 手动恢复，恢复只补充缺失项，不覆盖已存在的定义；已修改的默认 Agent 使用行级 Reset to default 恢复。
+- 只有修改运行相关字段（包括 env/shell）、启动配置指纹变化或删除正在使用的 Agent 会重建 runtime 并关闭该 Agent 的 ACP 会话；只改名称、描述、默认模式不关闭会话。
 - 探测有 30 秒默认超时（plugin config `probeTimeoutMs`）；初始化引导的“完成”由用户收到第一条回复判定，页面不自动检测回复。
-- 环境变量、密钥、图标和 shell 编辑不在 v0.1.2 范围内。
+- 密钥环境变量和图标编辑不在 v0.1.3 范围内；不要把密钥写入 `launch.env`，后续接入 `ctx.credentials` 记录。
+- 会话恢复依赖 DSH 的 `storageDomain` 与 ACP Agent 的 `session/resume` 或 `session/load`；缺失/不支持时退回新建外部会话，已删除的 DSH 会话可能遗留绑定记录。恢复失败时本轮会报错，明确失效绑定清理后的下一条消息才新建外部会话。
 - DSH 侧压缩对超过约 1M token 的外部会话仍可能尝试压缩并被 adapter 拒绝；DevEco 自身的压缩由 DevEco 负责。
 - DevEco reasoning 档位只在 ACP 提供 `thought_level` variants 时显示；目前元数据来自初始模型探测，未做逐模型探测。
-- DevEco 工具调用不会投影为 DSH 工具卡；Agent Teams 工具桥、会话恢复等仍未实现。
+- DevEco 工具调用不会投影为 DSH 工具卡；Agent Teams 工具桥、历史交接等仍未实现。
 - 新 Settings 页已本地化 zh/en；旧 composer 文案仍有英文。
 
 ## 建议执行顺序
 
 1. 自动化基线。
 2. 安装/启动与 UI 入口；完整走一遍初始化端到端流程。
-3. Agent/Mode/Model/推理档位交互；Settings Agents 的 Test、添加、编辑、删除以及 DevEco Code 直接编辑；确认无分类/启用标签。
-4. 多条消息、模式/模型切换、审批、Agent 对话；元数据编辑与运行字段编辑的区别。
-5. 可逆性禁用/启用及单 bundle 卸载。
-6. 最后再跑一次自动化并重新 stage。
+3. Agent/Mode/Model/推理档位交互；Settings Agents 的 Test、添加、编辑、env/shell、Reset、Restore、删除；确认无分类/启用标签。
+4. 多条消息、模式/模型切换、审批、Agent 对话；完整重启后的会话恢复（隐藏的 `storageDomain` 可提前确认已加载）。
+5. 元数据编辑、启动配置编辑与运行字段编辑的区别；失效外部会话的恢复失败与重建新会话。
+6. 可逆性禁用/启用及单 bundle 卸载。
+7. 最后再跑一次自动化并重新 stage。

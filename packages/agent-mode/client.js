@@ -39,6 +39,9 @@ window.__ModuleLoader__.load({
       restoringDefaults: 'Restoring…',
       restoreDefaultsDone: 'Restored {count} package-default Agents.',
       restoreDefaultsNone: 'No package-default Agents needed restoration.',
+      resetDefault: 'Reset to default',
+      resetDefaultConfirm: 'Restore "{name}" to its package default definition? Local edits to this Agent will be lost and active sessions may be interrupted.',
+      resetDefaultDone: 'Restored {name} to its package default.',
       loading: 'Loading agents…',
       loadFailed: 'Failed to load agents.',
       loadError: 'Failed to load agents: {message}',
@@ -57,6 +60,14 @@ window.__ModuleLoader__.load({
       formCommand: 'Command',
       formArgs: 'Arguments (one per line)',
       formCwd: 'Working directory',
+      formEnv: 'Environment variables',
+      formEnvHint: 'One NAME=value per line. Values are stored in this Agent definition; do not put secrets here.',
+      formEnvInvalid: 'Use one NAME=value per line; names cannot be empty, contain spaces, or repeat.',
+      formShell: 'System shell',
+      formShellHint: 'Auto uses the system shell on Windows (needed for .cmd scripts) and launches directly elsewhere.',
+      formShellAuto: 'Auto (platform default)',
+      formShellOn: 'On',
+      formShellOff: 'Off',
       formModes: 'Modes',
       formNoModes: 'No modes discovered yet.',
       formModesHint: 'Test connection discovers modes. Saving without a test probes the agent automatically.',
@@ -106,6 +117,9 @@ window.__ModuleLoader__.load({
       restoringDefaults: '正在恢复…',
       restoreDefaultsDone: '已恢复 {count} 个包默认 Agent。',
       restoreDefaultsNone: '没有需要恢复的包默认 Agent。',
+      resetDefault: '恢复默认',
+      resetDefaultConfirm: '将“{name}”恢复为包默认定义？对此 Agent 的本地修改将丢失，现有会话可能中断。',
+      resetDefaultDone: '已将“{name}”恢复为包默认定义。',
       loading: '正在加载 Agent…',
       loadFailed: '加载 Agent 失败。',
       loadError: '加载 Agent 失败：{message}',
@@ -124,6 +138,14 @@ window.__ModuleLoader__.load({
       formCommand: '命令',
       formArgs: '参数（每行一个）',
       formCwd: '工作目录',
+      formEnv: '环境变量',
+      formEnvHint: '每行一个 NAME=value，保存在此 Agent 的定义中；暂不支持密钥环境变量，请勿填写密钥。',
+      formEnvInvalid: '每行一个 NAME=value；变量名不能为空、包含空格或重复。',
+      formShell: '系统 shell',
+      formShellHint: '自动：Windows 下使用系统 shell（.cmd 脚本需要），其他平台直接启动。',
+      formShellAuto: '自动（平台默认）',
+      formShellOn: '开启',
+      formShellOff: '关闭',
       formModes: '模式',
       formNoModes: '尚未发现模式。',
       formModesHint: '“测试连接”会探测模式；不测试直接保存时会自动探测。',
@@ -292,6 +314,8 @@ window.__ModuleLoader__.load({
       .dsh-am-input, .dsh-am-textarea { box-sizing: border-box; width: 100%; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px; line-height: 20px; padding: 6px 9px; outline: none; }
       .dsh-am-input { height: 32px; }
       .dsh-am-textarea { min-height: 60px; resize: vertical; }
+      .dsh-am-envInput { min-height: 76px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 18px; }
+      select.dsh-am-input { padding-top: 0; padding-bottom: 0; cursor: pointer; }
       .dsh-am-input:focus, .dsh-am-textarea:focus { border-color: var(--dsw-alias-brand-primary); }
       .dsh-am-modeList { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
       .dsh-am-modeChip { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
@@ -614,6 +638,12 @@ window.__ModuleLoader__.load({
         return Array.isArray(value?.restored) ? value.restored : []
       }
 
+      async function resetDefault(id, signal) {
+        const value = await call('resetDefault', { id }, signal)
+        await refresh()
+        return value?.agent
+      }
+
       return {
         getSnapshot: () => snapshot,
         subscribe(listener) {
@@ -625,6 +655,7 @@ window.__ModuleLoader__.load({
         save,
         remove,
         restoreDefaults,
+        resetDefault,
       }
     }
 
@@ -1350,6 +1381,34 @@ window.__ModuleLoader__.load({
         .filter((line) => line.length > 0)
     }
 
+    function envToText(env) {
+      if (env === null || typeof env !== 'object') return ''
+      return Object.entries(env)
+        .filter(([, value]) => typeof value === 'string')
+        .map(([name, value]) => `${name}=${value}`)
+        .join('\n')
+    }
+
+    function parseEnvText(text) {
+      const env = {}
+      const lines = String(text ?? '').split(/\r?\n/)
+      for (const rawLine of lines) {
+        const trimmed = rawLine.trim()
+        if (trimmed.length === 0 || trimmed.startsWith('#')) continue
+        const equals = rawLine.indexOf('=')
+        if (equals < 1) throw new Error('invalid environment line')
+        const name = rawLine.slice(0, equals).trim()
+        if (name.length === 0 || /\s/.test(name) || name.includes('=')) {
+          throw new Error('invalid environment name')
+        }
+        if (Object.prototype.hasOwnProperty.call(env, name)) {
+          throw new Error(`duplicate environment name ${name}`)
+        }
+        env[name] = rawLine.slice(equals + 1)
+      }
+      return env
+    }
+
     function draftFromAgent(agent) {
       return {
         kind: 'edit',
@@ -1367,13 +1426,19 @@ window.__ModuleLoader__.load({
         metadata: agent.metadata,
         modelContextWindow: agent.contextWindow,
         discoverModels: agent.discoverModels,
-        launchEnv: agent.launch?.env,
-        launchShell: agent.launch?.shell,
+        envText: envToText(agent.launch?.env),
+        shellMode: agent.launch?.shell === true
+          ? 'on'
+          : agent.launch?.shell === false
+            ? 'off'
+            : 'auto',
         probe: null,
       }
     }
 
     function draftToPayload(draft) {
+      const env = parseEnvText(draft.envText)
+      const shellMode = draft.shellMode ?? 'auto'
       return {
         id: draft.id,
         name: draft.name.trim(),
@@ -1383,8 +1448,8 @@ window.__ModuleLoader__.load({
           command: draft.command.trim(),
           args: splitArgsText(draft.argsText),
           ...(draft.cwd.trim().length > 0 ? { cwd: draft.cwd.trim() } : {}),
-          ...(draft.launchEnv === undefined ? {} : { env: draft.launchEnv }),
-          ...(draft.launchShell === undefined ? {} : { shell: draft.launchShell }),
+          ...(Object.keys(env).length === 0 ? {} : { env }),
+          ...(shellMode === 'on' ? { shell: true } : shellMode === 'off' ? { shell: false } : {}),
         },
         modes: (draft.modes ?? []).map((mode) => ({
           id: mode.id,
@@ -1520,8 +1585,8 @@ window.__ModuleLoader__.load({
           metadata: undefined,
           modelContextWindow: undefined,
           discoverModels: undefined,
-          launchEnv: undefined,
-          launchShell: undefined,
+          envText: '',
+          shellMode: 'auto',
           probe: null,
         })
       }
@@ -1544,7 +1609,8 @@ window.__ModuleLoader__.load({
         setEditing((current) => {
           if (!current) return current
           const next = { ...current, [field]: value }
-          if (field === 'command' || field === 'argsText' || field === 'cwd') {
+          if (field === 'command' || field === 'argsText' || field === 'cwd'
+            || field === 'envText' || field === 'shellMode') {
             next.modes = []
             next.probe = null
           }
@@ -1556,6 +1622,11 @@ window.__ModuleLoader__.load({
 
       function validateDraft(draft) {
         if (!draft.name.trim() || !draft.command.trim()) return t('formRequired')
+        try {
+          parseEnvText(draft.envText)
+        } catch {
+          return t('formEnvInvalid')
+        }
         return ''
       }
 
@@ -1712,6 +1783,25 @@ window.__ModuleLoader__.load({
           })
           setNotice(t('removed'))
         }, 'remove')
+      }
+
+      function resetAgent(agent) {
+        if (!window.confirm(t('resetDefaultConfirm', { name: agent.name }))) return
+        void run(async () => {
+          const active = rowControllers.current.get(agent.id)
+          if (active) {
+            active.abort()
+            rowControllers.current.delete(agent.id)
+          }
+          removeRowTest(agent.id)
+          const saved = await face.catalog.resetDefault(agent.id)
+          setTestedAgents((current) => {
+            if (!(agent.id in current)) return current
+            const { [agent.id]: _removed, ...rest } = current
+            return rest
+          })
+          setNotice(t('resetDefaultDone', { name: saved?.name ?? agent.name }))
+        }, 'reset')
       }
 
       function startChat() {
@@ -1880,6 +1970,14 @@ window.__ModuleLoader__.load({
                 disabled: busy,
                 onClick: () => startEdit(agent),
               }, t('edit')),
+              agent.canResetToDefault
+                ? h('button', {
+                  type: 'button',
+                  className: 'dsh-am-button',
+                  disabled: busy,
+                  onClick: () => resetAgent(agent),
+                }, t('resetDefault'))
+                : null,
               h('button', {
                 type: 'button',
                 className: 'dsh-am-button dsh-am-buttonDanger',
@@ -1957,6 +2055,28 @@ window.__ModuleLoader__.load({
               value: draft.cwd,
               onChange: (event) => setField('cwd', event.target.value),
             })),
+            h('div', { className: 'dsh-am-field' },
+              h('span', { className: 'dsh-am-fieldLabel' }, t('formEnv')),
+              h('textarea', {
+                className: 'dsh-am-textarea dsh-am-envInput',
+                rows: 3,
+                value: draft.envText,
+                placeholder: 'KEY=value',
+                spellCheck: false,
+                onChange: (event) => setField('envText', event.target.value),
+              }),
+              h('p', { className: 'dsh-am-hint' }, t('formEnvHint'))),
+            h('div', { className: 'dsh-am-field' },
+              h('span', { className: 'dsh-am-fieldLabel' }, t('formShell')),
+              h('select', {
+                className: 'dsh-am-input',
+                value: draft.shellMode,
+                onChange: (event) => setField('shellMode', event.target.value),
+              },
+              h('option', { value: 'auto' }, t('formShellAuto')),
+              h('option', { value: 'on' }, t('formShellOn')),
+              h('option', { value: 'off' }, t('formShellOff'))),
+              h('p', { className: 'dsh-am-hint' }, t('formShellHint'))),
             h('div', { className: 'dsh-am-field' },
               h('span', { className: 'dsh-am-fieldLabel' }, t('formModes')),
               h('div', { className: 'dsh-am-modeList' }, modeNodes),

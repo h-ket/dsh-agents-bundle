@@ -44,7 +44,7 @@ test('release staging composes one bundle with explicit sub-bundle boundaries', 
 
     const index = JSON.parse(readFileSync(join(bundleDir, 'subbundles.json'), 'utf8'))
     assert.deepEqual(index.subBundles.map((entry) => entry.id), ['core', 'agent-deveco'])
-    assert.equal(index.subBundles[0].version, '0.1.2')
+    assert.equal(index.subBundles[0].version, '0.1.3')
     assert.deepEqual(index.subBundles[1].packages, ['dsh-agent-deveco'])
     const coreSubBundle = JSON.parse(readFileSync(join(bundleDir, 'subbundles', 'core', 'bundle.json'), 'utf8'))
     assert.equal(coreSubBundle.id, 'core')

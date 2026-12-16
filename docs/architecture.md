@@ -19,6 +19,24 @@ v0.1.2 把“Agent 如何接入”抽成通用 catalog：Agent 定义是数据�
 - `dsh-agent-mode` 是通用客户端 UI，从 Host catalog 读取 Agent/Mode，并新增 Settings Agents 管理页；
 - Agent 目前通过 ACP backend 接入，定义保存在 profile 的 `customAgents` 配置中；Agent 包提供的默认定义只种入一次，之后和手动添加的 Agent 在同一个列表中同权管理。
 
+## v0.1.3 定位
+
+v0.1.3 在 v0.1.2 的统一 catalog 和 Settings 页面上补齐长期使用缺口：
+
+- DSH session → 外部 runtime session 的绑定持久化到 `ctx.storageDomain`；Host 重启、runtime 重建或 ACP `session/close` 后优先 `session/resume`，不支持时回退 `session/load`；
+- Settings 表单可编辑非敏感环境变量与系统 shell 模式，Test connection 和保存共用同一份启动配置；
+- 已修改的包默认 Agent 可原位 Reset to default；被删除的包默认 Agent 继续由工具栏 Restore package defaults 补回。
+
+本版本不包含密钥环境变量；DSH `ctx.credentials` 的能力已确认（`credentialRef` 与按 `<scope>/<id>` 存储的 `api-key.env` 记录），后续版本接入。
+
+### DSH 0.3.0-rc.3 兼容性确认（2026-12-17）
+
+- 运行版本：DSH `0.3.0-rc.3`（从 `0.3.0-rc.2` 更新）。`engines.dsh` 的 `>=0.3.0-rc.1 <0.4.0-0` 已接受 rc.3；DSH 在存在 `engines.dsh` 时忽略 DSH peerDependencies，因此包内 pinned rc.2 peer 不构成拒绝。
+- `dsh-agents-bundle` 0.1.3 在运行 profile 中为 enabled/installed，`agent-runtime`、`agent-catalog`、`agent-mode`、`agent-deveco` 行均为 active。
+- 客户端 slot 检查：`settings.section` 的 `agents`（order 25）、`conversation.input.right` 的 `agent-mode`（order 10）、`conversation.input.model` 的 priority -1 覆盖均 active；preset/header/hero 的隐藏覆盖也存在。
+- rc.2→rc.3 的 4 项升级说明涉及 Chat 预设工具、`computer-use` skill、CUA 默认启用和 CUA 原生构建清理，均不触及本插件的 LLM adapter、ACP runtime、Settings/composer slots、configEditor 或 storageDomain 接口。
+- 重复运行 `node scripts/workspace.mjs verify` 为 57 个测试通过（工作区 devDependencies 仍按 rc.2 安装，实时 rc.3 检查覆盖插件加载与 slot 注册）。
+
 ## 分层
 
 ### 1. DSH 核心（不归本项目修改）
@@ -35,7 +53,7 @@ v0.1.2 把“Agent 如何接入”抽成通用 catalog：Agent 定义是数据�
 - `dsh-runtime-acp`
   - 按协议适配，不绑定 DevEco；
   - 当前实现：stdio 和进程内两种 transport、ACP initialize、session/new、prompt、session/update 翻译、session/set_mode、session/cancel、session/request_permission 权限桥、configOptions 模型列表与思考档位（`thought_level`）及 session/set_config_option；
-  - 尚未实现：session/load 恢复、工具桥、团队/子代理桥。
+- 已实现 `session/resume` 与 `session/load` 回退；尚未实现：工具桥、团队/子代理桥。
 
 ### 3. Agent catalog 核心
 
@@ -44,18 +62,22 @@ v0.1.2 把“Agent 如何接入”抽成通用 catalog：Agent 定义是数据�
   - 定义 `AgentDefinition`：id、名称、协议、启动命令/参数/环境、模式、provider id、上下文容量、是否探测模型等；
   - 定义 `AgentBackend` 接口（`probe` / `activate`）并提供 ACP 实现：通过 `dsh-runtime-acp` 创建 `AcpAgentRuntime`，通过 `dsh-runtime-llm` 创建共享 adapter；
   - 每个已激活 Agent 注册一个 runtime 和一组模式→provider 路由；同一 Agent 的路由共享一个 DSH session → runtime session 映射；
+  - `AcpAgentRuntime.resumeSession()` 优先调用 `session/resume`，Agent 只声明 `loadSession` 时回退 `session/load`；恢复后重新接入 `session/update` 路由并应用请求的 mode/model/effort；`initialize` 显示支持恢复时动态增加 `resume` capability；
+  - `AgentSessionBindingStore` 通过可选的 `ctx.storageDomain` 打开插件自有 domain `dsh_agents_sessions`（单文件 layout），持久化 DSH session → `{runtimeId, runtimeSessionId, cwd, fingerprint}`；`dsh-runtime-llm` adapter 在新 runtime 上读取绑定并调用 `resumeSession`，只有 runtime 在连接后声明 `resume` capability 时才保存新绑定；执行 launch fingerprint 由 protocol/command/args/cwd/env/shell/platform 哈希得到，不保存 env 原值；
+  - 绑定恢复失败时，adapter 区分临时失败（保留绑定、报错可重试）与明确失效/不支持（删除绑定、报错一次，下一次提示新建外部会话）；storageDomain 缺失或打开失败时绑定存储降级为 no-op，不影响正常会话；
   - Agent 包通过 `registerTemplate()` 贡献默认定义；默认 id 第一次出现时，将定义写入本地 `customAgents` 并记录到 volatile 配置 `seededDefaults`，之后不再自动种入；所有 Agent 都是本地定义，可编辑可删除；配置通过 `configEditor` 写入，变更后按运行相关字段 diff 只重建受影响的 Agent；没有 enabled/disabled 字段；
   - name、description、defaultModeId 只在原地刷新；name 变化通过 `AcpAgentRuntime` 的 `refreshDefinition` 和 LLM adapter 的 `updateRouteDisplay` 刷新 Provider/fallback 显示名，再 `replace` 同一批 LLM provider 路由，不卸载 runtime、不关闭 session；
   - `probe` 和 `save` 的自动探测共享可取消超时（plugin config `probeTimeoutMs`，默认 30000ms）；RPC 区分 `probe-timeout` / `probe-cancelled`；ACP CLI 缺失时返回带命令名的错误；
   - 对外提供 owner-only 的 `/dsh-agents` RPC（Host/Client `connection.rpc`）：
-    - `list`：返回所有本地定义（含由包默认值种入的）AgentView（含 `metadata`、错误字段，无 source/enabled/status/editable）；尚未种入的模板默认值仅作为无配置写入能力时的回退显示；
+    - `list`：返回所有本地定义（含由包默认值种入的）AgentView（含 `metadata`、错误字段、`canResetToDefault`，无 source/enabled/status）；尚未种入的模板默认值仅作为无配置写入能力时的回退显示；
     - `probe`：临时 ACP 会话读取模式/模型，不写配置；对已有 Agent 的 Test connection 复用同一入口；
-    - `save`：校验、必要时探测模式、写 `customAgents` 并激活；任何 Agent（包括种子默认值）都可直接编辑；
+    - `save`：校验 launch（含 env/shell）、必要时探测模式、写 `customAgents` 并激活；任何 Agent（包括种子默认值）都可直接编辑；
     - `remove`：移除任意 Agent；已种入默认值被删除后保留 `seededDefaults` 标记，不会因包仍安装而自动回来；
     - `restoreDefaults`：把缺失的模板默认定义重新写入 `customAgents`（不覆盖仍存在的本地定义），用于恢复被删除的包默认 Agent；
+    - `resetDefault`：把指定的已修改包默认 Agent 原位写回当前注册的模板定义（保持 id），并更新 `canResetToDefault`；
   - 该 RPC 是低层 connection RPC，不是 DSH 构建期生成的 `ctx.remote` 命名空间；因此自行检查 `peer.principal.kind === 'owner'`；
   - 审批桥和 DSH session cwd 解析是 DSH 专属胶水，放在核心内，再以回调传给协议 backend；
-  - 当前限制：只支持 ACP；Settings 未提供密钥/环境变量编辑；只有运行相关字段变化或删除才会中断该 Agent 的现有会话。
+  - 当前限制：只支持 ACP；Settings 支持非敏感 env 和 shell 开关，但未提供密钥环境变量和图标编辑；只有运行相关字段变化或删除才会中断该 Agent 的现有会话；已删除的 DSH 会话可能留下绑定记录。
 
 ### 4. Agent 包层（开发期独立 bundle / 发布期子 bundle）
 
@@ -82,7 +104,8 @@ v0.1.2 把“Agent 如何接入”抽成通用 catalog：Agent 定义是数据�
   - 支持 Provider 分组、模型名去 Provider 前缀、思考档位、同一会话的选择记忆，以及按 Model → Mode → Agent 顺序的 icon-only 收缩；
   - 通过 `settings.section` 注册 Settings → Agents 页面（id `agents`，order 25）：统一列出所有本地定义（含包默认值种入的 Agent），不显示内置/外部分类，不提供启用开关，也不列出 DSH Native；所有 Agent 都支持添加、编辑、删除；
   - v0.1.2 在页面顶部提供“开始使用”引导：Host 加载状态、可用 Agent、连接测试状态、新建会话入口；Host 未加载时映射为完整重启提示；引导可通过 localStorage 收起/重新打开；
-  - 所有 Agent 行都有行级 Test connection、Edit、Remove；保存前区分元数据编辑与运行相关编辑，并提示后者可能中断会话；删除种子默认值不会自动重建；
+  - 所有 Agent 行都有行级 Test connection、Edit、Remove；存在已修改的包默认定义时额外显示 **Reset to default**；保存前区分元数据编辑与运行相关编辑，并提示后者可能中断会话；删除种子默认值不会自动重建；
+  - 编辑表单可编辑名称、描述、命令、参数、cwd、模式、**非敏感环境变量（每行 `NAME=value`）** 和 **系统 shell 模式（auto/on/off）**；env/shell 与命令/参数/cwd 一样会重置发现模式，Test connection 和保存共用同一份配置；密钥环境变量暂不支持，提示不要写入密钥；
   - 初始化完成标准是用户在引导的“新建会话”入口打开新会话、选择外部 Agent 并收到第一条回复；
   - 插件卸载后原生控件恢复；
   - Settings 文案使用 `ctx.locale`（zh/en），product RPC 由 Host catalog 提供；UI 只展示和提交定义，不直接写 profile。
@@ -145,11 +168,11 @@ interface AgentRuntime {
 
 - A：`session` + `resume` + `approvalBridge` + `toolBridge` + `subagents` + `teams`
 - B：`session` + `resume` + `approvalBridge`
-- C：其余（当前 ACP 适配器是 C，因为尚未实现 resume/toolBridge/subagents/teams）
+- C：其余；ACP 适配器连接前是 C，`initialize` 显示 ACP Agent 支持 `session/resume` 或 `loadSession` 时动态加入 `resume`，可达 B 级（仍缺 `toolBridge`/`subagents`/`teams`）
 
-ACP 适配器目前声明 `session`、`modes`、`modelCatalog`、`approvalBridge`。
+ACP 适配器默认声明 `session`、`modes`、`modelCatalog`、`approvalBridge`；`initialize` 后按 Agent 能力增加 `resume`。
 
-注意：经 `dsh-runtime-llm` 暴露为 LLM provider 后，DSH 子代理可以把该 provider/model 当作模型使用，每个子代理会得到独立的 ACP 会话；这与运行时契约里的 `subagents` 能力不是同一个概念。ACP 运行时自身仍是 C 级，团队工具桥和运行时内子代理能力仍待实现。
+注意：经 `dsh-runtime-llm` 暴露为 LLM provider 后，DSH 子代理可以把该 provider/model 当作模型使用，每个子代理会得到独立的 ACP 会话；这与运行时契约里的 `subagents` 能力不是同一个概念。ACP 运行时自身仍缺少 `toolBridge`/`subagents`/`teams`，团队工具桥和运行时内子代理能力仍待实现。
 
 ## ACP 适配器实现要点
 
@@ -159,9 +182,10 @@ ACP 适配器目前声明 `session`、`modes`、`modelCatalog`、`approvalBridge
 - `prompt()` 必须在发送请求后才 yield `turn/start`，否则外部在收到 `turn/start` 后立即 `cancel()` 会产生竞态（“取消先于 prompt”）。
 - 权限请求通过 ACP 的 `session/request_permission` 进入 DSH 侧事件；调用方必须用 `respondPermission()` 回应，否则外部 Agent 会等待。
 - `session/new` 返回的 `configOptions` 中 `category: "model"` 的 select 选项被映射为 runtime 模型目录；`selectModel` 调用 `session/set_config_option`。
-- 当前不启动真实 `deveco` 进程的测试；真实 CLI 兼容性（握手、模式列表、权限、模型、恢复）仍需冒烟验证。
+- `resumeSession()` 优先 `session/resume`，连接后重挂 `session/update` 路由；Agent 仅支持 `loadSession` 时回退 `session/load`。SDK 2.15.0 稳定 builder 没有公开恢复入口，当前使用其与 `buildSession` 相同的会话更新挂接点，并已由进程内测试和真实 DevEco CLI 探测覆盖。
+- 自动化测试不启动真实 `deveco` 进程；真实 CLI 兼容性通过手工/授权探测覆盖（见下节），权限与完整工具流程仍需回归。
 
-## 真实 DevEco ACP 探测（2026-12-15）
+## 真实 DevEco ACP 探测（2026-12-15 ~ 2026-12-16）
 
 本机 DevEco Code CLI：`0.3.0-stable`，`deveco acp` 存在。
 
@@ -170,7 +194,11 @@ ACP 适配器目前声明 `session`、`modes`、`modelCatalog`、`approvalBridge
 - `initialize` 成功响应：`protocolVersion: 1`；`agentInfo` 为 `DevEco Code 0.3.0-stable`；`agentCapabilities` 包含 `loadSession: true`、`mcpCapabilities.http/sse`、`sessionCapabilities` 的 `close/fork/list/resume`；`authMethods` 为 `opencode-login`。
 - `session/new` 成功响应：返回 `sessionId`；`modes.availableModes` 为 `build`、`ask`、`goal`、`plan`，`currentModeId: build`；`configOptions` 含 `model` 与 `mode`，其中 `model` 当前值为 `unknown/unknown` 且 `options` 为空。注意这次探测把数据目录重定向到了临时目录，不能代表已登录用户真实的模型列表。
 
-这说明 DevEco Code 的 ACP 基本协议和模式目录与当前适配器匹配；原始探测没有覆盖 `session/prompt`。后续本机 DSH 手工联调验证了 `session/prompt`、模型/思考档位和长对话处理；权限请求与 `session/load` 恢复仍需单独回归。
+这说明 DevEco Code 的 ACP 基本协议和模式目录与当前适配器匹配；后续本机 DSH 手工联调验证了 `session/prompt`、模型/思考档位和长对话处理。v0.1.3 又用已登录环境实测：
+
+- `session/load` 与 `session/resume` 跨 CLI 进程调用成功；`session/new` → `session/prompt` → `session/close` → 新进程 `session/resume` 后，追问上一轮内容仍能回答。
+- 使用实际 `AcpAgentRuntime` + `AgentRuntimeLlmAdapter` 和进程内 binding 存储，第一条提示建立绑定并记住内容，销毁 runtime 后新实例通过 `resumeSession` 恢复，第二条提示正确回忆内容。
+- 权限请求、工具调用和完整的 DSH GUI 会话恢复仍待真实环境回归。
 
 ## 产品层选择与 v0.1.2 实现
 
@@ -197,8 +225,8 @@ v0.1.2 选择第 3 条，并在其上增加通用 catalog、可逆 UI 覆盖和 
 
 ## 下一步顺序
 
-1. 在真实 DSH 中验收 v0.1.2 合并后的单 bundle（`subbundles.json` + patch 数组只产生一个 Plugins 卡片）以及“安装 → 重启 → 初始化引导 → Test connection → 新会话 → 第一条回复”的完整流程。
-2. 补非 ACP 协议 backend、Agent 的密钥/环境变量/图标编辑，以及包默认 Agent 的恢复/升级策略。
-3. 补 `session/load` 恢复、历史交接、子代理预设/Agent Teams 工具桥。
+1. 在真实 DSH 中验收 v0.1.3：重启后继续已有会话、env/shell 编辑与 Test connection、行级 Reset 和缺失项 Restore。
+2. 用 `ctx.credentials` 记录承载密钥环境变量，补充非 ACP backend、图标编辑与 Agent 包默认定义升级策略。
+3. 补历史交接、DSH 工具桥、外部 Agent 工具卡投影、子代理预设/Agent Teams 工具桥（MCP loopback）。
 4. 实现 HarmonyOS 能力包的 MCP/Skills/检查工具，并验证原生模式和外部模式共用。
-5. 处理 icon/详情页/插件市场发布等显示与分发元数据。
+5. 处理 GitHub release、icon/详情页、插件市场等发布与分发收尾。
