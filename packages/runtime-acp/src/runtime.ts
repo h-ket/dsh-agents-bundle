@@ -9,6 +9,7 @@ import {
   type InitializeResponse,
   type SessionConfigOption,
   type SessionConfigSelectOption,
+  type SessionModeState,
   type SessionUpdate,
 } from '@agentclientprotocol/sdk'
 import {
@@ -146,6 +147,15 @@ function reasoningFromConfigOptions(
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function agentSupportsSessionResume(initialized: InitializeResponse | undefined): boolean {
+  const capabilities = initialized?.agentCapabilities as
+    | { loadSession?: boolean; sessionCapabilities?: { resume?: unknown } }
+    | undefined
+  const resume = capabilities?.sessionCapabilities?.resume
+  return (resume !== undefined && resume !== null && resume !== false)
+    || capabilities?.loadSession === true
 }
 
 /**
@@ -290,6 +300,146 @@ export class AcpAgentRuntime implements AgentRuntime {
       this.currentDescriptor = { ...this.currentDescriptor, models }
     }
     this.sessions.set(session.id, state)
+    state.pump = this.pump(state)
+    return session
+  }
+
+  /**
+   * Reattach to an existing ACP session after this runtime reconnects. Prefers
+   * session/resume (no history replay), falling back to session/load when the
+   * agent only advertises that method. Requested mode/model/effort are applied
+   * before the session is exposed.
+   */
+  async resumeSession(
+    sessionId: string,
+    options: Partial<RuntimeSessionOptions> = {},
+  ): Promise<RuntimeSession> {
+    this.assertUsable()
+    const existing = this.sessions.get(sessionId)
+    if (existing !== undefined) return existing.session
+    const cwd = options.cwd
+    if (!cwd || !isAbsolute(cwd)) {
+      throw new AgentRuntimeError('INVALID_ARGUMENT', 'cwd must be an absolute path')
+    }
+    const connection = await this.ensureConnection()
+    const capabilities = this.initializeResponse?.agentCapabilities as
+      | { loadSession?: boolean; sessionCapabilities?: { resume?: unknown } }
+      | undefined
+    const resume = capabilities?.sessionCapabilities?.resume
+    const canResume = resume !== undefined && resume !== null && resume !== false
+    const canLoad = capabilities?.loadSession === true
+    if (!canResume && !canLoad) {
+      throw new AgentRuntimeError(
+        'CAPABILITY_UNSUPPORTED',
+        'ACP agent does not support session/resume or session/load',
+      )
+    }
+
+    type ResumedSessionState = {
+      readonly modes?: SessionModeState | null
+      readonly configOptions?: readonly SessionConfigOption[] | null
+    }
+    const request = { sessionId, cwd, mcpServers: [] }
+    let configOptions: readonly SessionConfigOption[]
+    let modes: SessionModeState | null | undefined
+    if (canResume) {
+      const response = await connection.agent.request<ResumedSessionState>(
+        methods.agent.session.resume,
+        request,
+      )
+      configOptions = response.configOptions ?? []
+      modes = response.modes
+    } else {
+      const response = await connection.agent.request<ResumedSessionState>(
+        methods.agent.session.load,
+        request,
+      )
+      configOptions = response?.configOptions ?? []
+      modes = response?.modes
+    }
+
+    let currentMode = modes?.currentModeId
+    if (options.mode !== undefined) {
+      await connection.agent.request(methods.agent.session.setMode, {
+        sessionId,
+        modeId: options.mode,
+      })
+      currentMode = options.mode
+    }
+    if (options.model !== undefined) {
+      const modelOption = selectConfigOption(configOptions, 'model')
+      if (modelOption === undefined) {
+        throw new AgentRuntimeError(
+          'CAPABILITY_UNSUPPORTED',
+          'ACP agent does not expose a selectable model configuration',
+        )
+      }
+      const response = await connection.agent.request(methods.agent.session.setConfigOption, {
+        sessionId,
+        configId: modelOption.id,
+        value: options.model,
+      })
+      configOptions = response.configOptions
+    }
+    if (options.reasoningEffort !== undefined) {
+      const effortOption = selectConfigOption(configOptions, 'thought_level')
+      if (effortOption === undefined) {
+        throw new AgentRuntimeError(
+          'CAPABILITY_UNSUPPORTED',
+          'ACP agent does not expose a selectable reasoning effort configuration',
+        )
+      }
+      const response = await connection.agent.request(methods.agent.session.setConfigOption, {
+        sessionId,
+        configId: effortOption.id,
+        value: options.reasoningEffort,
+      })
+      configOptions = response.configOptions
+    }
+
+    const modeOption = selectConfigOption(configOptions, 'mode')
+    currentMode = currentMode
+      ?? (typeof modeOption?.currentValue === 'string' ? modeOption.currentValue : undefined)
+    const effortOption = selectConfigOption(configOptions, 'thought_level')
+    const currentEffort = options.reasoningEffort
+      ?? (typeof effortOption?.currentValue === 'string' ? effortOption.currentValue : undefined)
+    const modelOption = selectConfigOption(configOptions, 'model')
+    const currentModel = options.model
+      ?? (typeof modelOption?.currentValue === 'string' ? modelOption.currentValue : undefined)
+    const active = this.attachResumedSession(connection, sessionId, modes, configOptions)
+    const session: RuntimeSession = {
+      id: sessionId,
+      runtimeId: this.descriptor.id,
+      cwd,
+      status: 'ready',
+      ...(currentMode === undefined ? {} : { mode: currentMode }),
+      ...(currentModel === undefined ? {} : { model: currentModel }),
+      ...(currentEffort === undefined ? {} : { reasoningEffort: currentEffort }),
+    }
+    const state: AcpSessionState = {
+      active,
+      session,
+      configOptions,
+      queue: new AsyncEventQueue<RuntimeEvent>(),
+      pendingPermissions: new Map(),
+      busy: false,
+      pump: undefined,
+    }
+    if (modes?.availableModes) {
+      this.currentDescriptor = {
+        ...this.currentDescriptor,
+        modes: modes.availableModes.map((mode) => ({
+          id: mode.id,
+          name: mode.name,
+          ...(mode.description ? { description: mode.description } : {}),
+        })),
+      }
+    }
+    const models = modelsFromConfigOptions(configOptions)
+    if (models !== undefined) {
+      this.currentDescriptor = { ...this.currentDescriptor, models }
+    }
+    this.sessions.set(sessionId, state)
     state.pump = this.pump(state)
     return session
   }
@@ -487,9 +637,14 @@ export class AcpAgentRuntime implements AgentRuntime {
         }
         this.initializeResponse = initialized
         const agentInfo = initialized.agentInfo
+        const requestedCapabilities = this.options.capabilities ?? DEFAULT_CAPABILITIES
+        const capabilities: RuntimeCapability[] = requestedCapabilities
+          .filter((capability) => capability !== 'resume')
+        if (agentSupportsSessionResume(initialized)) capabilities.push('resume')
         this.currentDescriptor = {
           ...this.currentDescriptor,
           ...(agentInfo?.version === undefined ? {} : { version: agentInfo.version }),
+          capabilities,
         }
         this.connection = connection
         return connection
@@ -528,6 +683,34 @@ export class AcpAgentRuntime implements AgentRuntime {
         state.queue.push({ type: 'turn/end', sessionId: state.session.id, stopReason: 'error' })
       }
     })()
+  }
+
+  private attachResumedSession(
+    connection: ClientConnection,
+    sessionId: string,
+    modes: SessionModeState | null | undefined,
+    configOptions: readonly SessionConfigOption[],
+  ): ActiveSession {
+    // The pinned SDK has no public builder for resume/load; its runtime
+    // context exposes the same session-update attachment used by buildSession.
+    const agent = connection.agent as unknown as {
+      attachSession?: (response: {
+        sessionId: string
+        modes?: SessionModeState | null
+        configOptions?: readonly SessionConfigOption[]
+      }) => ActiveSession
+    }
+    if (typeof agent.attachSession !== 'function') {
+      throw new AgentRuntimeError(
+        'PROTOCOL_ERROR',
+        'installed ACP SDK cannot attach updates to a resumed session',
+      )
+    }
+    return agent.attachSession({
+      sessionId,
+      ...(modes === undefined ? {} : { modes }),
+      configOptions: [...configOptions],
+    })
   }
 
   private translateUpdate(state: AcpSessionState, update: SessionUpdate): void {

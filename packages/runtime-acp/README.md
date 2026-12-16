@@ -12,15 +12,17 @@ Implemented:
 - model catalog from `session/new` or `load` `configOptions` (`category: "model"`), and
   `session/set_config_option` through `selectModel()`;
 - reasoning levels from `configOptions` `category: "thought_level"` (DevEco's `effort` option), including `_meta.defaultEffort`;
-- `createSession({ model })` applies the advertised model config option before the first prompt.
+- `createSession({ model })` applies the advertised model config option before the first prompt;
+- `resumeSession(sessionId, options)`: prefers `session/resume`, falls back to `session/load`, reattaches `session/update` routing after reconnect, and applies requested mode/model/reasoning effort before use.
 
 Not implemented yet:
 
-- `session/load` / resume;
 - tool bridge and team/subagent bridge;
 - full fs/terminal client capabilities.
 
-The runtime currently advertises `session`, `modes`, `modelCatalog`, and `approvalBridge`, which places it at capability tier C under the project's current tier rules (resume, tool bridge, subagents, and teams are not implemented).
+The runtime starts with `session`, `modes`, `modelCatalog`, and `approvalBridge`. After ACP `initialize`, it adds `resume` when the connected agent advertises `sessionCapabilities.resume` or `loadSession`; such a runtime reaches tier B (tool bridge, subagents, and teams remain unimplemented). Agents supporting neither resume nor load reject `resumeSession` with `CAPABILITY_UNSUPPORTED`.
+
+The pinned ACP SDK (2.15.0) exposes the raw `session/resume`/`session/load` methods but no public resume session builder. The runtime uses the same internal active-session update attachment as `buildSession` and verifies routing with in-process ACP agent tests.
 
 ```ts
 import { AcpAgentRuntime, StdioAcpTransport } from 'dsh-runtime-acp'

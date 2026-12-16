@@ -17,4 +17,4 @@ Default release staging composes this bundle and the DevEco development bundle i
 - each `subbundles/<id>/` keeps its own `bundle.json`, version, source bundle, package list, and `cordis.patch.yml`;
 - Plugins still shows one `DSH Agents` card and a flat list of rows; sub-bundles are build/composition boundaries, not separately installable units.
 
-The `release/locale/` metadata and `release/README.md` replace the source core metadata and README in the merged release artifact. Local workspace dependencies use `workspace:*`; the staging script rewrites them to self-contained file paths for local installation. v0.1.2's initialization flow and local-agent workflow still need live DSH verification.
+The `release/locale/` metadata and `release/README.md` replace the source core metadata and README in the merged release artifact. Local workspace dependencies use `workspace:*`; the staging script rewrites them to self-contained file paths for local installation. v0.1.3 adds durable ACP session bindings/resume, env/shell editing, and per-Agent Reset; real DSH restart recovery and the updated form still need live DSH verification.

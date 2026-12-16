@@ -5,6 +5,7 @@ import type {
   RuntimeLlmPermissionContext,
   RuntimeLlmPermissionEvent,
   RuntimeLlmRoute,
+  RuntimeLlmSessionBindingStore,
 } from 'dsh-runtime-llm'
 
 /** Browser-facing RPC channel used by the generic Agent UI. */
@@ -75,6 +76,8 @@ export interface AgentBackendContext {
     event: RuntimeLlmPermissionEvent,
     context: RuntimeLlmPermissionContext,
   ) => Promise<string | undefined> | string | undefined
+  /** Optional durable session binding store for cross-restart resume. */
+  readonly sessionBindings?: RuntimeLlmSessionBindingStore
 }
 
 /** One activated agent's runtime, adapter, and DSH provider routes. */
@@ -124,6 +127,8 @@ export interface AgentView {
   readonly metadata?: Readonly<Record<string, unknown>>
   readonly contextWindow?: number
   readonly discoverModels?: boolean
+  /** True when a registered package default can replace local edits. */
+  readonly canResetToDefault?: boolean
 }
 
 /** RPC payload for a list/refresh operation. */

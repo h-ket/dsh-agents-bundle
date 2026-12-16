@@ -326,6 +326,46 @@ test('agent drafts preserve fields hidden from the edit form', () => {
   assert.equal(payload.discoverModels, false)
 })
 
+test('agent drafts edit environment variables and shell mode with validation', () => {
+  const plugin = loadPlugin()
+  const source = {
+    id: 'custom-env',
+    name: 'Custom Env',
+    protocol: 'acp',
+    launch: {
+      command: 'custom-agent',
+      args: ['acp'],
+      env: { FOO: 'bar' },
+    },
+    modes: [{ id: 'default', label: 'Default', providerId: 'custom-env-default' }],
+    defaultModeId: 'default',
+  }
+  const draft = plugin.__test.draftFromAgent(source)
+  assert.equal(draft.envText, 'FOO=bar')
+  assert.equal(draft.shellMode, 'auto')
+
+  const edited = plugin.__test.draftToPayload({
+    ...draft,
+    envText: '# comment\nFOO=bar\nNEW=value=with=equals\n',
+    shellMode: 'off',
+  })
+  assert.deepEqual({ ...edited.launch.env }, { FOO: 'bar', NEW: 'value=with=equals' })
+  assert.equal(edited.launch.shell, false)
+
+  const cleared = plugin.__test.draftToPayload({ ...draft, envText: '', shellMode: 'auto' })
+  assert.equal('env' in cleared.launch, false)
+  assert.equal('shell' in cleared.launch, false)
+
+  assert.throws(
+    () => plugin.__test.draftToPayload({ ...draft, envText: 'missing-equals' }),
+    /invalid environment/,
+  )
+  assert.throws(
+    () => plugin.__test.draftToPayload({ ...draft, envText: 'A=1\nA=2' }),
+    /duplicate environment/,
+  )
+})
+
 test('maps Host-load and probe errors to initialization-friendly messages', () => {
   const plugin = loadPlugin()
   const t = (key, params) => params === undefined ? key : `${key}:${JSON.stringify(params)}`
@@ -405,6 +445,19 @@ test('catalog store refreshes, saves, and reports RPC failures', async () => {
   })
   assert.deepEqual(await restoreStore.restoreDefaults(), ['deveco'])
   assert.deepEqual(restoreCalls, ['restoreDefaults', 'list'])
+
+  const resetCalls = []
+  const resetStore = plugin.__test.createCatalogStore({
+    rpc: {
+      async call(_channel, endpoint) {
+        resetCalls.push(endpoint)
+        if (endpoint === 'resetDefault') return { ok: true, value: { agent: { id: 'deveco' } } }
+        return { ok: true, value: { agents: [] } }
+      },
+    },
+  })
+  assert.equal((await resetStore.resetDefault('deveco')).id, 'deveco')
+  assert.deepEqual(resetCalls, ['resetDefault', 'list'])
 
   const failing = plugin.__test.createCatalogStore({
     rpc: {

@@ -16,6 +16,8 @@ Defaults:
 
 The default definition is registered with `ctx.agentCatalog.registerTemplate()`; the template itself is removed when the plugin unloads, while an already seeded local Agent persists in the catalog config. The CLI starts lazily on the first ACP session; loading the plugin does not require DevEco Code to be installed.
 
+DevEco Code `0.3.0-stable` advertises `agentCapabilities.loadSession` and `sessionCapabilities.resume`; verified probes show that `session/resume` works after `session/close` and across CLI processes while retaining conversation context. The generic ACP runtime uses `session/resume` first and falls back to `session/load`, while the catalog persists DSH-to-ACP bindings for restart recovery.
+
 Configuration keys: `runtimeId`, `displayName`, `command`, `args`, `env`, `cwd`, `shell`, `capabilities`, `version`, `modelContextWindow`, `discoverModels`.
 
 The catalog's ACP backend probes DevEco's model list lazily through a temporary session. The fallback model id remains `__deveco_current__`; its display name is now `Current DevEco Code model`. The adapter advertises a large context window (default 1,000,000 tokens, overridable with `modelContextWindow`) because DevEco owns its own conversation context and DSH does not forward history.

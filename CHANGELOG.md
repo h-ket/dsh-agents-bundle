@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.1.3] - 2026-12-16
+
+本版本聚焦“现有 Agent 可持续使用”的使用体验：会话跨重启恢复、启动环境编辑和包默认 Agent 原位重置。
+
+### 新增
+
+- ACP runtime 实现 `resumeSession()`：
+  - 优先 `session/resume`（不重放历史），否则回退 `session/load`；
+  - 恢复后重新接入活动会话更新路由，并应用请求的模式、模型与思考档位；
+  - Agent 在 `initialize` 中声明 `sessionCapabilities.resume` 或 `loadSession` 时，runtime 动态增加 `resume` capability（DevEco Code 可达 tier B）。
+- 跨重启会话绑定：
+  - `AgentRuntimeLlmAdapter` 支持可选的 session binding store 与启动配置 `fingerprint`；
+  - `AgentCatalogService` 通过 `ctx.storageDomain` 打开自有 domain `dsh_agents_sessions`，持久化 DSH session → `runtimeId` / `runtimeSessionId` / `cwd` / `fingerprint`；
+  - DSH 重启、runtime 重建和 ACP `session/close` 后继续原 DSH 会话时自动尝试恢复；
+  - 临时恢复失败保留绑定并报错；明确已失效/不支持时清理绑定并报错一次，下一次提示新建外部会话；
+  - storageDomain 缺失或不可写时降级为无持久化，不影响 Agent 正常对话。
+- Settings → Agents 编辑表单新增：
+  - 非敏感环境变量编辑（每行 `NAME=value`，支持注释/空行，校验非法行和重复变量名）；
+  - 系统 shell 模式（自动 / 开启 / 关闭），保留默认不写 `shell` 字段的语义；
+  - Test connection、保存和行级测试共用同一份启动配置；修改环境变量或 shell 会重置发现模式。
+- 包默认 Agent 支持行级 **Reset to default / 恢复默认**：
+  - `AgentView.canResetToDefault` 标记已修改且存在包默认定义的 Agent；
+  - `resetDefault` RPC 原位置换为当前注册的包默认定义，不改变 Agent id；
+  - 工具栏 **Restore package defaults** 继续负责恢复缺失项。
+- 测试覆盖 ACP resume/load 回退与能力拒绝、runtime-llm 绑定保存/恢复/失效清理、catalog 的 storageDomain 绑定存储与降级、Agent 表单 env/shell 编辑和重置；总测试数 57。
+
+### 行为变化
+
+- 修改环境变量或 shell 属于运行相关字段变化，保存前会确认会话可能中断；只修改名称、描述、默认模式仍不重建 runtime。
+- 已修改的包默认 Agent 可以直接在位重置，无需先删除再恢复；工具栏 Restore 仍只补缺失项，不覆盖已有定义。
+- ACP runtime 的 `resume` capability 在连接并完成 `initialize` 后按 Agent 实际能力动态加入；未支持恢复的 ACP Agent 不会保存会话绑定。
+- 兼容性：在 DSH 0.3.0-rc.3 上确认 `dsh-agents-bundle` 0.1.3 及其 `agent-runtime` / `agent-catalog` / `agent-mode` / `agent-deveco` 行均为 active，Settings Agents 与 composer overlay slots 均正常注册；rc.2→rc.3 的升级变更不涉及本插件使用的接口。
+
+### 已知限制
+
+- Settings 暂不编辑密钥环境变量、图标；密钥不应写入 `launch.env`，后续计划通过 `ctx.credentials` 记录实现。
+- 恢复失败时本轮对话返回错误；明确失效的绑定被清理后，下一条用户消息才会新建外部会话。
+- 已删除的 DSH 会话可能留下绑定记录，当前不自动清理。
+- `session/load` 回退依赖已固定的 ACP SDK 活动会话接入行为；通用 Agent 的恢复能力仍以各自 ACP 实现为准。
+- Agent 仍仅支持 ACP 协议。
+
 ## [0.1.2] - 2026-12-16
 
 本版本聚焦“从安装插件到开始使用”的初始化流程、Agent 就绪检查，以及所有 Agent 同权编辑/删除。

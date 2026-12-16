@@ -13,6 +13,7 @@ import type {
   RuntimeEvent,
   RuntimePermissionOption,
   RuntimeReasoning,
+  RuntimeSession,
 } from 'dsh-agent-runtime'
 
 /** One selectable model entry shown by DSH for a runtime provider route. */
@@ -57,6 +58,25 @@ export type RuntimeLlmPermissionHandler = (
   context: RuntimeLlmPermissionContext,
 ) => Promise<string | undefined> | string | undefined
 
+/**
+ * Durable link between one DSH session and one external runtime session.
+ * The binding contains no user content or credentials; `fingerprint` only
+ * identifies the launch configuration that created the external session.
+ */
+export interface RuntimeLlmSessionBinding {
+  readonly runtimeId: string
+  readonly runtimeSessionId: string
+  readonly cwd: string
+  readonly fingerprint: string
+}
+
+/** Persistence seam supplied by the Agent catalog for cross-restart resume. */
+export interface RuntimeLlmSessionBindingStore {
+  load(dshSessionId: string): Promise<RuntimeLlmSessionBinding | undefined> | RuntimeLlmSessionBinding | undefined
+  save(dshSessionId: string, binding: RuntimeLlmSessionBinding): Promise<void> | void
+  remove?(dshSessionId: string): Promise<void> | void
+}
+
 export interface AgentRuntimeLlmAdapterOptions {
   readonly runtime: AgentRuntime
   readonly routes: readonly RuntimeLlmRoute[]
@@ -77,6 +97,10 @@ export interface AgentRuntimeLlmAdapterOptions {
   readonly prepareModels?: (
     provider: string,
   ) => Promise<readonly RuntimeLlmModel[] | undefined> | readonly RuntimeLlmModel[] | undefined
+  /** Optional durable DSH→runtime session bindings used to resume after restart. */
+  readonly sessionBindings?: RuntimeLlmSessionBindingStore
+  /** Launch-configuration identity; bindings from another fingerprint are not resumed. */
+  readonly sessionFingerprint?: string
 }
 
 interface RouteEntry {
@@ -180,6 +204,28 @@ function finishForStopReason(stopReason: string | undefined): FinishReason {
       }
     default:
       return { kind: 'stop' }
+  }
+}
+
+function isDefinitiveResumeFailure(error: unknown): boolean {
+  const code = (error as { code?: unknown } | undefined)?.code
+  if (code === 'CAPABILITY_UNSUPPORTED' || code === 'SESSION_NOT_FOUND' || code === -32002) return true
+  const message = error instanceof Error ? error.message : String(error)
+  return /(?:session.{0,40}(?:not found|does not exist|unknown)|unknown session|no such session|does not support session\/(?:resume|load))/i.test(message)
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+async function removeSessionBinding(
+  store: RuntimeLlmSessionBindingStore,
+  dshSessionId: string,
+): Promise<void> {
+  try {
+    await store.remove?.(dshSessionId)
+  } catch {
+    // A stale binding is harmless compared with failing the user's turn.
   }
 }
 
@@ -372,24 +418,87 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
             `The working directory for DSH session ${dshSessionId} is unavailable.`,
           )
         }
-        const created = await this.options.runtime.createSession({
-          cwd,
-          ...(route.mode === undefined ? {} : { mode: route.mode }),
-          ...(targetRuntimeModelId === null ? {} : { model: targetRuntimeModelId }),
-          ...(targetReasoningEffort === undefined ? {} : { reasoningEffort: targetReasoningEffort }),
-        })
-        entry = {
-          dshSessionId,
-          runtimeSessionId: created.id,
-          provider: route.provider,
-          ...(created.mode === undefined && route.mode === undefined
-            ? {}
-            : { mode: created.mode ?? route.mode }),
-          runtimeModelId: targetRuntimeModelId,
-          ...(targetReasoningEffort === undefined && created.reasoningEffort === undefined
-            ? {}
-            : { reasoningEffort: targetReasoningEffort ?? created.reasoningEffort }),
-          busy: false,
+        const bindings = this.options.sessionBindings
+        const fingerprint = this.options.sessionFingerprint
+        const canPersist = bindings !== undefined && fingerprint !== undefined
+        let restored: RuntimeSession | undefined
+        if (canPersist) {
+          let stored: RuntimeLlmSessionBinding | undefined
+          try {
+            stored = await bindings.load(dshSessionId)
+          } catch {
+            stored = undefined
+          }
+          if (stored !== undefined) {
+            const compatible = stored.runtimeId === this.options.runtime.descriptor.id
+              && stored.cwd === cwd
+              && stored.fingerprint === fingerprint
+            const resume = this.options.runtime.resumeSession
+            if (compatible && typeof resume === 'function') {
+              try {
+                restored = await resume.call(this.options.runtime, stored.runtimeSessionId, { cwd })
+              } catch (error) {
+                const definitive = isDefinitiveResumeFailure(error)
+                if (definitive) await removeSessionBinding(bindings, dshSessionId)
+                throw runtimeFailure(
+                  'RUNTIME_RESUME_FAILED',
+                  definitive
+                    ? `The external agent session could not be resumed and its saved mapping was cleared (${errorMessage(error)}). Send the message again to start a new external session.`
+                    : `The external agent session could not be resumed (${errorMessage(error)}). Its saved mapping was kept for retry.`,
+                  error,
+                )
+              }
+            } else if (typeof bindings.remove === 'function') {
+              await removeSessionBinding(bindings, dshSessionId)
+            }
+          }
+        }
+        if (restored !== undefined) {
+          entry = {
+            dshSessionId,
+            runtimeSessionId: restored.id,
+            provider: route.provider,
+            ...(restored.mode === undefined ? {} : { mode: restored.mode }),
+            runtimeModelId: restored.model ?? null,
+            ...(restored.reasoningEffort === undefined
+              ? {}
+              : { reasoningEffort: restored.reasoningEffort }),
+            busy: false,
+          }
+        } else {
+          const created = await this.options.runtime.createSession({
+            cwd,
+            ...(route.mode === undefined ? {} : { mode: route.mode }),
+            ...(targetRuntimeModelId === null ? {} : { model: targetRuntimeModelId }),
+            ...(targetReasoningEffort === undefined ? {} : { reasoningEffort: targetReasoningEffort }),
+          })
+          entry = {
+            dshSessionId,
+            runtimeSessionId: created.id,
+            provider: route.provider,
+            ...(created.mode === undefined && route.mode === undefined
+              ? {}
+              : { mode: created.mode ?? route.mode }),
+            runtimeModelId: targetRuntimeModelId,
+            ...(targetReasoningEffort === undefined && created.reasoningEffort === undefined
+              ? {}
+              : { reasoningEffort: targetReasoningEffort ?? created.reasoningEffort }),
+            busy: false,
+          }
+          if (canPersist
+            && typeof this.options.runtime.resumeSession === 'function'
+            && this.options.runtime.descriptor.capabilities.includes('resume')) {
+            try {
+              await bindings.save(dshSessionId, {
+                runtimeId: this.options.runtime.descriptor.id,
+                runtimeSessionId: created.id,
+                cwd,
+                fingerprint,
+              })
+            } catch {
+              // Persistence is best-effort; the live session can still proceed.
+            }
+          }
         }
         this.sessions.set(dshSessionId, entry)
       }

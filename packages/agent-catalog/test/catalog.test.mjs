@@ -282,12 +282,21 @@ test('seeds package-provided Agent defaults into local definitions once', async 
     const seeded = await env.ctx.agentCatalog.list()
     assert.equal(seeded.length, 1)
     assert.equal(seeded[0].id, 'template-seed')
+    assert.equal(seeded[0].canResetToDefault, undefined)
 
     const saved = await env.ctx.agentCatalog.save({
       ...template,
       name: 'Edited Seed',
     }, new AbortController().signal)
     assert.equal(saved.name, 'Edited Seed')
+    assert.ok(env.ctx.agentRuntimes.get('template-seed'))
+    assert.equal((await env.ctx.agentCatalog.list())[0].canResetToDefault, true)
+
+    const reset = await env.ctx.agentCatalog.resetDefault('template-seed')
+    assert.equal(reset.id, 'template-seed')
+    assert.equal(reset.name, 'Template Seed')
+    assert.equal(reset.canResetToDefault, undefined)
+    assert.equal(env.ctx.configEditor.current.customAgents[0].name, 'Template Seed')
     assert.ok(env.ctx.agentRuntimes.get('template-seed'))
 
     disposeTemplate()
