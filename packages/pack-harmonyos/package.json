@@ -1,6 +1,6 @@
 {
   "name": "dsh-pack-harmonyos",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Planned HarmonyOS capability pack for DSH Agents.",
   "type": "module",
   "main": "./dist/index.js",

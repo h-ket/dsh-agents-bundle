@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Agents · DevEco Code",
+    "description": "DSH Agents 的开发期独立 DevEco Code Agent bundle；发布时合入 dsh-agents-bundle。"
+  }
+}

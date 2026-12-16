@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "DSH Agents",
-    "description": "Adds pluggable external agent runtimes, starting with DevEco Code over ACP."
+    "description": "Core Agent runtime and Agent UI for DSH. Specialized Agent packages such as DevEco Code are installed on demand."
   }
 }

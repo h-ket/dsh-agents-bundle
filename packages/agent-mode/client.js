@@ -5,9 +5,104 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const { useEffect, useRef, useState } = React
 
-    const DEVECO_PREFIX = 'deveco-'
     const MODEL_SEPARATOR = '\u0000'
-    const DEV_MODE_ORDER = ['plan', 'build', 'ask', 'goal']
+    const NATIVE_AGENT_ID = 'dsh-native'
+    const AGENT_CATALOG_CHANNEL = '/dsh-agents'
+    const AGENT_LOCALE_NAMESPACE = 'dsh-agent-mode'
+    const EMPTY_CATALOG = { status: 'idle', agents: [], error: '' }
+
+    const AGENT_LOCALE_EN = {
+      nav: 'Agents',
+      title: 'Agents',
+      intro: 'Manage agents. Installed agent packages and locally added agents appear here.',
+      add: 'Add agent',
+      refresh: 'Refresh',
+      loading: 'Loading agents…',
+      loadFailed: 'Failed to load agents.',
+      loadError: 'Failed to load agents: {message}',
+      retry: 'Retry',
+      edit: 'Edit',
+      remove: 'Remove',
+      noAgents: 'No agents are installed or added yet.',
+      modeCount: '{count} modes',
+      back: 'Agents',
+      formAddTitle: 'Add agent',
+      formEditTitle: 'Edit agent',
+      formId: 'Agent ID',
+      formName: 'Name',
+      formDescription: 'Description',
+      formProtocol: 'Protocol',
+      formCommand: 'Command',
+      formArgs: 'Arguments (one per line)',
+      formCwd: 'Working directory',
+      formModes: 'Modes',
+      formNoModes: 'No modes discovered yet.',
+      formModesHint: 'Test connection discovers modes. Saving without a test probes the agent automatically.',
+      formRequired: 'Name and command are required.',
+      test: 'Test connection',
+      testing: 'Testing…',
+      save: 'Save',
+      saving: 'Saving…',
+      cancel: 'Cancel',
+      testSuccess: 'Connection OK: {modeCount} modes, {modelCount} models.',
+      saved: 'Agent saved.',
+      savedWithActivationError: 'Saved, but activation failed: {message}',
+      removed: 'Agent removed.',
+      removeConfirm: 'Remove agent "{name}"? Existing sessions using its providers may stop working.',
+      footerNote: 'Only ACP-capable agents are supported in this version.',
+    }
+
+    const AGENT_LOCALE_ZH = {
+      nav: 'Agent 管理',
+      title: 'Agent 管理',
+      intro: '管理 Agent。已安装的 Agent 包和本地添加的 Agent 会出现在这里。',
+      add: '添加 Agent',
+      refresh: '刷新',
+      loading: '正在加载 Agent…',
+      loadFailed: '加载 Agent 失败。',
+      loadError: '加载 Agent 失败：{message}',
+      retry: '重试',
+      edit: '编辑',
+      remove: '删除',
+      noAgents: '尚未安装或添加 Agent。',
+      modeCount: '{count} 个模式',
+      back: 'Agent 管理',
+      formAddTitle: '添加 Agent',
+      formEditTitle: '编辑 Agent',
+      formId: 'Agent ID',
+      formName: '名称',
+      formDescription: '描述',
+      formProtocol: '协议',
+      formCommand: '命令',
+      formArgs: '参数（每行一个）',
+      formCwd: '工作目录',
+      formModes: '模式',
+      formNoModes: '尚未发现模式。',
+      formModesHint: '“测试连接”会探测模式；不测试直接保存时会自动探测。',
+      formRequired: '名称和命令为必填项。',
+      test: '测试连接',
+      testing: '正在测试…',
+      save: '保存',
+      saving: '正在保存…',
+      cancel: '取消',
+      testSuccess: '连接成功：{modeCount} 个模式，{modelCount} 个模型。',
+      saved: 'Agent 已保存。',
+      savedWithActivationError: '已保存，但激活失败：{message}',
+      removed: 'Agent 已删除。',
+      removeConfirm: '删除 Agent“{name}”？正在使用其 provider 的会话可能无法继续。',
+      footerNote: '当前版本仅支持 ACP 协议的 Agent。',
+    }
+
+    const AGENT_LOCALE_DICTIONARIES = {
+      zh: AGENT_LOCALE_ZH,
+      en: AGENT_LOCALE_EN,
+      ja: AGENT_LOCALE_EN,
+      es: AGENT_LOCALE_EN,
+      fr: AGENT_LOCALE_EN,
+      de: AGENT_LOCALE_EN,
+      ru: AGENT_LOCALE_EN,
+      pt: AGENT_LOCALE_EN,
+    }
 
     const STYLE_TEXT = `
       .dsh-am-cluster { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
@@ -101,6 +196,43 @@ window.__ModuleLoader__.load({
         color: var(--dsw-alias-state-error-primary); font-size: 11px; line-height: 16px;
       }
       .dsh-am-modelWrap { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+      .dsh-am-settings { display: flex; flex-direction: column; gap: 14px; width: min(860px, 100%); min-width: 0; color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 20px; }
+      .dsh-am-settingsHeader { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+      .dsh-am-settingsTitle { margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; }
+      .dsh-am-settingsIntro { margin: 0; color: var(--dsw-alias-label-secondary); }
+      .dsh-am-settingsToolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+      .dsh-am-settingsActions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .dsh-am-button { box-sizing: border-box; height: 30px; padding: 0 11px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; line-height: 18px; cursor: pointer; white-space: nowrap; }
+      .dsh-am-button:hover:not(:disabled) { background: var(--dsw-alias-bg-layer-2); }
+      .dsh-am-button:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+      .dsh-am-button:disabled { opacity: .5; cursor: default; }
+      .dsh-am-buttonPrimary { border-color: var(--dsw-alias-border-l2); font-weight: 600; }
+      .dsh-am-buttonDanger { color: var(--dsw-alias-state-error-primary); }
+      .dsh-am-back { height: 24px; padding: 0; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; line-height: 18px; cursor: pointer; }
+      .dsh-am-back:hover:not(:disabled) { color: var(--dsw-alias-label-primary); }
+      .dsh-am-back:disabled { opacity: .5; cursor: default; }
+      .dsh-am-agentList { display: flex; flex-direction: column; gap: 10px; }
+      .dsh-am-agentCard { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; min-width: 0; padding: 13px 14px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); }
+      .dsh-am-agentMain { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+      .dsh-am-agentTitleRow { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+      .dsh-am-agentName { font-size: 13px; line-height: 20px; font-weight: 600; }
+      .dsh-am-agentDesc { color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+      .dsh-am-agentMeta { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+      .dsh-am-agentError { color: var(--dsw-alias-state-error-primary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; white-space: pre-wrap; }
+      .dsh-am-agentActions { display: flex; align-items: center; justify-content: flex-end; flex: none; gap: 6px; flex-wrap: wrap; }
+      .dsh-am-errorText { color: var(--dsw-alias-state-error-primary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; white-space: pre-wrap; }
+      .dsh-am-successText { color: var(--dsw-alias-state-success-primary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; white-space: pre-wrap; }
+      .dsh-am-hint { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
+      .dsh-am-form { display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); }
+      .dsh-am-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+      .dsh-am-fieldLabel { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; font-weight: 600; }
+      .dsh-am-input, .dsh-am-textarea { box-sizing: border-box; width: 100%; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px; line-height: 20px; padding: 6px 9px; outline: none; }
+      .dsh-am-input { height: 32px; }
+      .dsh-am-textarea { min-height: 60px; resize: vertical; }
+      .dsh-am-input:focus, .dsh-am-textarea:focus { border-color: var(--dsw-alias-brand-primary); }
+      .dsh-am-modeList { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .dsh-am-modeChip { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
+      .dsh-am-formActions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; padding-top: 2px; }
     `
 
     function Styles() {
@@ -138,28 +270,11 @@ window.__ModuleLoader__.load({
       return { provider: value.slice(0, separator), model: value.slice(separator + 1) }
     }
 
-    function devModeRank(mode) {
-      const rank = DEV_MODE_ORDER.indexOf(mode)
-      return rank < 0 ? 99 : rank
-    }
-
-    function devModesOf(groups) {
-      return groups.map((group) => {
-        const mode = typeof group.id === 'string' && group.id.startsWith(DEVECO_PREFIX)
-          ? group.id.slice(DEVECO_PREFIX.length)
-          : group.id
-        const display = typeof group.name === 'string' && group.name.includes('·')
-          ? group.name.split('·').pop().trim()
-          : (group.name || mode)
-        return { id: group.id, mode, label: display || mode, group }
-      }).sort((left, right) => devModeRank(left.mode) - devModeRank(right.mode))
-    }
-
-    function modelProviderGroup(group, model) {
+    function modelProviderGroup(group, model, external) {
       if (typeof model.provider === 'string' && model.provider.length > 0 && model.provider !== group.id) {
         return model.provider
       }
-      if (typeof group.id === 'string' && group.id.startsWith(DEVECO_PREFIX)
+      if (external === true
         && typeof model.id === 'string' && model.id.includes('/')) {
         return model.id.slice(0, model.id.indexOf('/'))
       }
@@ -200,46 +315,26 @@ window.__ModuleLoader__.load({
       return text
     }
 
-    function modelDisplayName(group, model) {
-      const provider = modelProviderGroup(group, model)
+    function modelDisplayName(group, model, external) {
+      const provider = modelProviderGroup(group, model, external)
       const raw = model.name || model.id
       const stripped = stripProviderPrefix(raw, provider)
       if (stripped !== raw) return stripped
-      if (typeof group.id === 'string' && group.id.startsWith(DEVECO_PREFIX) && typeof raw === 'string') {
+      if (external === true && typeof raw === 'string') {
         const prefixed = raw.match(/^[^/:·]+\s*[/:·]\s*(.+)$/)
         if (prefixed) return prefixed[1].trim()
       }
       return raw
     }
 
-    function currentModelLabel(groups, current) {
+    function currentModelLabel(groups, current, externalProviderIds) {
       if (!current) return 'Model'
       const group = groups.find((candidate) => candidate.id === current.provider)
       const model = group?.models?.find((candidate) => candidate.id === current.model)
-      if (model) return modelDisplayName(group, model)
+      if (model) return modelDisplayName(group, model, externalProviderIds?.has(group.id) === true)
       const raw = current.model || 'Model'
       const slash = raw.indexOf('/')
       return slash > 0 ? raw.slice(slash + 1) : raw
-    }
-
-    function findNativeTarget(nativeGroups, current, remembered) {
-      const valid = (selection) => selection !== undefined
-        && nativeGroups.some((group) => group.id === selection.provider
-          && (group.models ?? []).some((model) => model.id === selection.model))
-      if (current && !String(current.provider).startsWith(DEVECO_PREFIX) && valid(current)) return current
-      if (valid(remembered)) return remembered
-      for (const group of nativeGroups) {
-        const first = (group.models ?? [])[0]
-        if (first !== undefined) return { provider: group.id, model: first.id }
-      }
-      return undefined
-    }
-
-    function devTargetModel(group, current) {
-      const models = group?.models ?? []
-      if (current && models.some((model) => model.id === current.model)) return current.model
-      const fallback = models.find((model) => model.id === '__deveco_current__')
-      return fallback?.id ?? models[0]?.id
     }
 
     function buildModelSelection(groups, provider, model, preferredEffort) {
@@ -254,6 +349,38 @@ window.__ModuleLoader__.load({
         model,
         ...(effort === undefined ? {} : { reasoningEffort: effort }),
       }
+    }
+
+    function chooseProviderSelection(groups, provider, preferredModel, preferredEffort) {
+      const group = groups.find((candidate) => candidate.id === provider)
+      if (!group) throw new Error(`Model provider "${provider}" is unavailable`)
+      const models = group.models ?? []
+      if (models.length === 0) throw new Error(`Model provider "${provider}" has no available models`)
+      const model = models.find((candidate) => candidate.id === preferredModel) ?? models[0]
+      return buildModelSelection(groups, provider, model.id, preferredEffort)
+    }
+
+    function chooseNativeSelection(groups, nativeGroups, preferred) {
+      if (preferred !== undefined) {
+        const group = nativeGroups.find((candidate) => candidate.id === preferred.provider)
+        if (group && (group.models ?? []).some((model) => model.id === preferred.model)) {
+          return buildModelSelection(groups, preferred.provider, preferred.model, preferred.reasoningEffort)
+        }
+      }
+      for (const group of nativeGroups) {
+        const first = (group.models ?? [])[0]
+        if (first !== undefined) {
+          return buildModelSelection(groups, group.id, first.id, preferred?.reasoningEffort)
+        }
+      }
+      throw new Error('No native DSH model is available')
+    }
+
+    function resolveAgentMode(agent, rememberedModeId) {
+      const modes = agent?.modes ?? []
+      return modes.find((mode) => mode.id === rememberedModeId)
+        ?? modes.find((mode) => mode.id === agent.defaultModeId)
+        ?? modes[0]
     }
 
     async function selectDirectoryModel(directory, provider, model) {
@@ -323,22 +450,174 @@ window.__ModuleLoader__.load({
       return { modelState, presets, sessionPreset, started, directoryRef, setSessionPreset }
     }
 
-    function deriveView(view) {
+    function useCatalog(face) {
+      const store = face?.catalog
+      const [snapshot, setSnapshot] = useState(store ? store.getSnapshot() : EMPTY_CATALOG)
+      useEffect(() => {
+        if (!store) return undefined
+        let alive = true
+        const sync = () => {
+          if (alive) setSnapshot(store.getSnapshot())
+        }
+        sync()
+        const unsubscribe = store.subscribe(sync)
+        if (store.getSnapshot().status === 'idle' || store.getSnapshot().status === 'error') {
+          void store.refresh()
+        }
+        return () => {
+          alive = false
+          unsubscribe()
+        }
+      }, [store])
+      return snapshot
+    }
+
+    function createCatalogStore(connection) {
+      let snapshot = { status: 'idle', agents: [], error: '' }
+      let generation = 0
+      const listeners = new Set()
+
+      const publish = (next) => {
+        snapshot = next
+        for (const listener of [...listeners]) {
+          try {
+            listener()
+          } catch {
+            // A component that unmounted must not break other subscribers.
+          }
+        }
+      }
+
+      async function call(endpoint, payload, signal) {
+        if (!connection || !connection.rpc || typeof connection.rpc.call !== 'function') {
+          throw new Error('Agent catalog RPC is unavailable')
+        }
+        const result = await connection.rpc.call(AGENT_CATALOG_CHANNEL, endpoint, payload, signal)
+        if (!result || result.ok !== true) {
+          const error = new Error(result?.error?.message || `Agent catalog request failed: ${endpoint}`)
+          if (result?.error?.code) error.code = result.error.code
+          throw error
+        }
+        return result.value
+      }
+
+      function refresh() {
+        const request = ++generation
+        publish({
+          status: 'loading',
+          agents: snapshot.agents,
+          error: '',
+        })
+        return (async () => {
+          try {
+            const value = await call('list', {})
+            if (request === generation) {
+              publish({
+                status: 'ready',
+                agents: Array.isArray(value?.agents) ? value.agents : [],
+                error: '',
+              })
+            }
+          } catch (reason) {
+            if (request === generation) {
+              publish({
+                status: 'error',
+                agents: snapshot.agents,
+                error: errorMessage(reason),
+              })
+            }
+          }
+        })()
+      }
+
+      async function probe(draft, signal) {
+        return call('probe', draft, signal)
+      }
+
+      async function save(draft, signal) {
+        const value = await call('save', draft, signal)
+        await refresh()
+        return value?.agent
+      }
+
+      async function remove(id, signal) {
+        await call('remove', { id }, signal)
+        await refresh()
+      }
+
+      return {
+        getSnapshot: () => snapshot,
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+        refresh,
+        probe,
+        save,
+        remove,
+      }
+    }
+
+    function deriveView(view, catalog = EMPTY_CATALOG) {
       const groups = view.modelState?.groups ?? []
       const current = view.modelState?.current ?? null
-      const devGroups = groups.filter((group) => typeof group.id === 'string' && group.id.startsWith(DEVECO_PREFIX))
-      const nativeGroups = groups.filter((group) => !(typeof group.id === 'string' && group.id.startsWith(DEVECO_PREFIX)))
-      const isDev = typeof current?.provider === 'string' && current.provider.startsWith(DEVECO_PREFIX)
+      const catalogAgents = Array.isArray(catalog?.agents) ? catalog.agents : []
+      const selectableAgents = catalogAgents.filter((agent) => !agent.error)
+      const externalProviderIds = new Set()
+      for (const agent of catalogAgents) {
+        for (const mode of agent.modes ?? []) {
+          if (typeof mode.providerId === 'string') externalProviderIds.add(mode.providerId)
+        }
+      }
+      const nativeGroups = groups.filter((group) => !externalProviderIds.has(group.id))
       const defaultDshPreset = view.presets.find((preset) => preset.isDefault)?.id ?? view.presets[0]?.id ?? ''
       const currentDshPreset = view.sessionPreset || defaultDshPreset
+      const nativeModes = view.presets.map((preset) => ({
+        id: preset.id,
+        label: preset.name || preset.id,
+        description: preset.description,
+        kind: 'preset',
+        presetId: preset.id,
+      }))
+      const nativeAgent = {
+        id: NATIVE_AGENT_ID,
+        name: 'DSH',
+        description: 'Native DSH models and presets',
+        source: 'native',
+        editable: false,
+        protocol: 'native',
+        modes: nativeModes,
+        providerIds: nativeGroups.map((group) => group.id),
+        defaultModeId: defaultDshPreset,
+      }
+      const currentProviderId = typeof current?.provider === 'string' ? current.provider : undefined
+      const currentAgent = selectableAgents.find((agent) =>
+        (agent.modes ?? []).some((mode) => mode.providerId === currentProviderId)) ?? nativeAgent
+      const isExternal = currentAgent !== nativeAgent
+      const currentMode = isExternal
+        ? ((currentAgent.modes ?? []).find((mode) => mode.providerId === currentProviderId)
+          ?? resolveAgentMode(currentAgent))
+        : (nativeModes.find((mode) => mode.id === currentDshPreset)
+          ?? nativeModes.find((mode) => mode.id === defaultDshPreset)
+          ?? nativeModes[0])
+      const agentLabel = isExternal ? currentAgent.name : 'DSH'
+      const modeLabel = currentMode?.label || (isExternal ? 'Mode' : currentDshPreset || 'Preset')
       return {
         groups,
         current,
-        devGroups,
         nativeGroups,
-        isDev,
+        agents: [nativeAgent, ...selectableAgents],
+        currentAgent,
+        currentAgentId: currentAgent.id,
+        currentAgentIsExternal: isExternal,
+        currentAgentLabel: agentLabel,
+        currentMode,
+        currentModeId: currentMode?.id ?? currentDshPreset,
+        currentModeLabel: modeLabel,
+        externalProviderIds,
+        nativeAgent,
         currentDshPreset,
-        devModes: devModesOf(devGroups),
+        defaultDshPreset,
         started: view.started,
       }
     }
@@ -543,47 +822,61 @@ window.__ModuleLoader__.load({
       const { sessionId, face, useDocumentPortal } = props
       const Portal = typeof useDocumentPortal === 'function' ? useDocumentPortal() : React.Fragment
       const view = useSessionView(sessionId, face)
-      const data = deriveView(view)
+      const catalog = useCatalog(face)
+      const data = deriveView(view, catalog)
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
-      const memory = useRef({ dsh: undefined, deveco: undefined })
+      const memory = useRef(new Map())
 
       useEffect(() => {
-        if (!data.current) return
-        memory.current[data.isDev ? 'deveco' : 'dsh'] = {
+        if (!data.current || !data.currentAgent) return
+        memory.current.set(data.currentAgent.id, {
+          modeId: data.currentMode?.id,
           provider: data.current.provider,
           model: data.current.model,
           ...(data.current.reasoningEffort === undefined
             ? {}
             : { reasoningEffort: data.current.reasoningEffort }),
+        })
+      }, [
+        data.currentAgent?.id,
+        data.currentMode?.id,
+        data.current?.provider,
+        data.current?.model,
+        data.current?.reasoningEffort,
+      ])
+
+      useEffect(() => {
+        const directory = view.directoryRef.current
+        if (!directory || typeof directory.load !== 'function') return
+        try {
+          directory.load().catch(() => {})
+        } catch {
+          // The catalog can refresh without a model directory.
         }
-      }, [data.current?.provider, data.current?.model, data.current?.reasoningEffort, data.isDev])
+      }, [catalog])
 
       if (!sessionId || !face) return null
       if (!view.modelState && view.presets.length === 0) return null
 
       const directory = view.directoryRef.current ?? face.directory(sessionId)
-      const agentId = data.isDev ? 'deveco' : 'dsh'
-      const agentLabel = data.isDev ? 'DevEco Code' : 'DSH'
-      const agentOptions = [
-        { id: 'dsh', label: 'DSH' },
-        { id: 'deveco', label: 'DevEco Code' },
-      ]
-
-      const modeOptions = data.isDev
-        ? data.devModes.map((mode) => ({ id: mode.id, label: mode.label }))
-        : view.presets.map((preset) => ({
-          id: preset.id,
-          label: preset.name || preset.id,
-          description: preset.description,
-        }))
-      const modeId = data.isDev ? data.current?.provider : data.currentDshPreset
-      const selectedMode = modeOptions.find((option) => option.id === modeId)
-      const modeLabel = selectedMode?.label
-        || (data.isDev ? 'Mode' : data.currentDshPreset || 'Preset')
+      const agentId = data.currentAgentId
+      const agentLabel = data.currentAgentLabel
+      const agentOptions = data.agents.map((agent) => ({
+        id: agent.id,
+        label: agent.name,
+        description: agent.source === 'native' ? 'Native DSH models and presets' : agent.description,
+      }))
+      const modeOptions = (data.currentAgent?.modes ?? []).map((mode) => ({
+        id: mode.id,
+        label: mode.label,
+        description: mode.description,
+      }))
+      const modeId = data.currentModeId
+      const modeLabel = data.currentModeLabel
 
       const agentLocked = data.started
-      const modeLocked = data.started && !data.isDev
+      const modeLocked = data.started && !data.currentAgentIsExternal
 
       async function run(action) {
         setBusy(true)
@@ -600,28 +893,26 @@ window.__ModuleLoader__.load({
       function chooseAgent(id) {
         if (busy || agentLocked || id === agentId) return
         void run(async () => {
-          if (id === 'deveco') {
-            const remembered = memory.current.deveco
-            const target = data.devModes.find((mode) => mode.id === remembered?.provider)
-              ?? data.devModes.find((mode) => mode.mode === 'plan')
-              ?? data.devModes[0]
-            if (!target) throw new Error('No DevEco mode is available')
-            const model = (remembered && target.group.models?.some((entry) => entry.id === remembered.model))
-              ? remembered.model
-              : devTargetModel(target.group, data.current)
-            if (!model) throw new Error('No DevEco model is available')
+          const target = data.agents.find((agent) => agent.id === id)
+          if (!target) throw new Error('Selected agent is unavailable')
+          const remembered = memory.current.get(id)
+          if (target.source === 'native') {
             await selectDirectorySelection(
               directory,
-              buildModelSelection(data.groups, target.id, model, remembered?.reasoningEffort),
+              chooseNativeSelection(data.groups, data.nativeGroups, remembered),
             )
             return
           }
-          const remembered = memory.current.dsh
-          const target = findNativeTarget(data.nativeGroups, data.current, remembered)
-          if (!target) throw new Error('No native DSH model is available')
+          const targetMode = resolveAgentMode(target, remembered?.modeId)
+          if (!targetMode) throw new Error(`Agent "${target.name}" has no available modes`)
           await selectDirectorySelection(
             directory,
-            buildModelSelection(data.groups, target.provider, target.model, remembered?.reasoningEffort),
+            chooseProviderSelection(
+              data.groups,
+              targetMode.providerId,
+              remembered?.model ?? data.current?.model,
+              remembered?.reasoningEffort ?? data.current?.reasoningEffort,
+            ),
           )
         })
       }
@@ -629,18 +920,17 @@ window.__ModuleLoader__.load({
       function chooseMode(id) {
         if (busy || modeLocked || id === modeId) return
         void run(async () => {
-          if (data.isDev) {
-            const target = data.devModes.find((mode) => mode.id === id)
-            if (!target) throw new Error('No DevEco mode is available')
-            const remembered = memory.current.deveco
-            const model = (data.current
-              && target.group.models?.some((entry) => entry.id === data.current.model))
-              ? data.current.model
-              : devTargetModel(target.group, data.current)
-            if (!model) throw new Error('No DevEco model is available')
+          if (data.currentAgentIsExternal) {
+            const targetMode = (data.currentAgent.modes ?? []).find((mode) => mode.id === id)
+            if (!targetMode) throw new Error('Selected mode is unavailable')
             await selectDirectorySelection(
               directory,
-              buildModelSelection(data.groups, target.id, model, remembered?.reasoningEffort),
+              chooseProviderSelection(
+                data.groups,
+                targetMode.providerId,
+                data.current?.model,
+                data.current?.reasoningEffort,
+              ),
             )
             return
           }
@@ -670,7 +960,7 @@ window.__ModuleLoader__.load({
             glyph: '◈',
             label: modeLabel,
             labelClass: 'dsh-am-modeLabel',
-            title: data.isDev ? 'DevEco mode' : 'DSH preset',
+            title: data.currentAgentIsExternal ? 'Mode' : 'DSH preset',
             disabled: busy || modeLocked,
             locked: modeLocked,
             options: modeOptions,
@@ -845,36 +1135,37 @@ window.__ModuleLoader__.load({
       const { sessionId, face, useDocumentPortal, locked } = props
       const Portal = typeof useDocumentPortal === 'function' ? useDocumentPortal() : React.Fragment
       const view = useSessionView(sessionId, face)
-      const data = deriveView(view)
+      const catalog = useCatalog(face)
+      const data = deriveView(view, catalog)
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
+
+      useEffect(() => {
+        const directory = view.directoryRef.current
+        if (!directory || typeof directory.load !== 'function') return
+        try {
+          directory.load().catch(() => {})
+        } catch {
+          // The catalog can refresh without a model directory.
+        }
+      }, [catalog])
 
       if (!sessionId || !face) return null
 
       const directory = view.directoryRef.current ?? face.directory(sessionId)
       const options = []
-      if (data.isDev) {
-        const group = data.devGroups.find((candidate) => candidate.id === data.current?.provider)
-        if (group) {
-          for (const model of group.models ?? []) {
-            options.push({
-              id: modelKey(group.id, model.id),
-              label: modelDisplayName(group, model),
-              description: model.description,
-              group: modelProviderGroup(group, model),
-            })
-          }
-        }
-      } else {
-        for (const group of data.nativeGroups) {
-          for (const model of group.models ?? []) {
-            options.push({
-              id: modelKey(group.id, model.id),
-              label: modelDisplayName(group, model),
-              description: model.description,
-              group: modelProviderGroup(group, model),
-            })
-          }
+      const modelGroups = data.currentAgentIsExternal
+        ? data.groups.filter((group) => group.id === data.current?.provider)
+        : data.nativeGroups
+      for (const group of modelGroups) {
+        const external = data.externalProviderIds.has(group.id)
+        for (const model of group.models ?? []) {
+          options.push({
+            id: modelKey(group.id, model.id),
+            label: modelDisplayName(group, model, external),
+            description: model.description,
+            group: modelProviderGroup(group, model, external),
+          })
         }
       }
 
@@ -909,7 +1200,7 @@ window.__ModuleLoader__.load({
       }
 
       const selectedId = data.current ? modelKey(data.current.provider, data.current.model) : ''
-      const baseLabel = currentModelLabel(data.groups, data.current)
+      const baseLabel = currentModelLabel(data.groups, data.current, data.externalProviderIds)
       const effortName = reasoning?.efforts.find((effort) => effort.id === currentEffort)?.name
       const effortLabel = !hasEffort
         ? ''
@@ -977,14 +1268,379 @@ window.__ModuleLoader__.load({
           error ? h('span', { className: 'dsh-am-status', role: 'status', title: error }, error) : null))
     }
 
+    function SettingsAgents(props) {
+      const { face, t } = props
+      const catalog = useCatalog(face)
+      const [editing, setEditing] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [busyAction, setBusyAction] = useState('')
+      const [error, setError] = useState('')
+      const [notice, setNotice] = useState('')
+
+      useEffect(() => {
+        if (face?.catalog) void face.catalog.refresh()
+      }, [face])
+
+      const agents = Array.isArray(catalog.agents) ? catalog.agents : []
+
+      function clearMessages() {
+        setError('')
+        setNotice('')
+      }
+
+      function startAdd() {
+        clearMessages()
+        const id = `agent-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
+        setEditing({
+          kind: 'add',
+          id,
+          name: '',
+          description: '',
+          protocol: 'acp',
+          command: '',
+          argsText: '',
+          cwd: '',
+          modes: [],
+          launchEnv: undefined,
+          launchShell: undefined,
+          probe: null,
+        })
+      }
+
+      function startEdit(agent) {
+        if (!agent.editable) return
+        clearMessages()
+        setEditing({
+          kind: 'edit',
+          id: agent.id,
+          name: agent.name || '',
+          description: agent.description || '',
+          protocol: agent.protocol || 'acp',
+          command: agent.launch?.command || '',
+          argsText: (agent.launch?.args ?? []).join('\n'),
+          cwd: agent.launch?.cwd || '',
+          modes: agent.modes ?? [],
+          launchEnv: agent.launch?.env,
+          launchShell: agent.launch?.shell,
+          probe: null,
+        })
+      }
+
+      function closeEditor() {
+        setEditing(null)
+        setError('')
+      }
+
+      function setField(field, value) {
+        setEditing((current) => {
+          if (!current) return current
+          const next = { ...current, [field]: value }
+          if (field === 'command' || field === 'argsText' || field === 'cwd') {
+            next.modes = []
+            next.probe = null
+          }
+          return next
+        })
+        setError('')
+        setNotice('')
+      }
+
+      function splitArgs(text) {
+        return String(text)
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0)
+      }
+
+      function payloadFor(draft) {
+        return {
+          id: draft.id,
+          name: draft.name.trim(),
+          ...(draft.description.trim().length > 0 ? { description: draft.description.trim() } : {}),
+          protocol: draft.protocol || 'acp',
+          launch: {
+            command: draft.command.trim(),
+            args: splitArgs(draft.argsText),
+            ...(draft.cwd.trim().length > 0 ? { cwd: draft.cwd.trim() } : {}),
+            ...(draft.launchEnv === undefined ? {} : { env: draft.launchEnv }),
+            ...(draft.launchShell === undefined ? {} : { shell: draft.launchShell }),
+          },
+          modes: (draft.modes ?? []).map((mode) => ({
+            id: mode.id,
+            label: mode.label,
+            ...(mode.description === undefined ? {} : { description: mode.description }),
+            ...(mode.acpModeId === undefined ? {} : { acpModeId: mode.acpModeId }),
+            providerId: mode.providerId,
+          })),
+        }
+      }
+
+      function validateDraft(draft) {
+        if (!draft.name.trim() || !draft.command.trim()) return t('formRequired')
+        return ''
+      }
+
+      async function run(action, kind) {
+        setBusy(true)
+        setBusyAction(kind)
+        clearMessages()
+        try {
+          await action()
+        } catch (reason) {
+          setError(errorMessage(reason))
+        } finally {
+          setBusy(false)
+          setBusyAction('')
+        }
+      }
+
+      function testConnection() {
+        if (!editing) return
+        const problem = validateDraft(editing)
+        if (problem) {
+          setError(problem)
+          return
+        }
+        void run(async () => {
+          const result = await face.catalog.probe(payloadFor(editing))
+          setEditing((current) => current ? {
+            ...current,
+            modes: result.modes ?? [],
+            probe: result,
+          } : current)
+          setNotice(t('testSuccess', {
+            modeCount: (result.modes ?? []).length,
+            modelCount: (result.models ?? []).length,
+          }))
+        }, 'test')
+      }
+
+      function saveAgent() {
+        if (!editing) return
+        const problem = validateDraft(editing)
+        if (problem) {
+          setError(problem)
+          return
+        }
+        void run(async () => {
+          const saved = await face.catalog.save(payloadFor(editing))
+          setEditing(null)
+          setNotice(saved && saved.error
+            ? t('savedWithActivationError', { message: saved.error || '' })
+            : t('saved'))
+        }, 'save')
+      }
+
+      function removeAgent(agent) {
+        if (!window.confirm(t('removeConfirm', { name: agent.name }))) return
+        void run(async () => {
+          await face.catalog.remove(agent.id)
+          setNotice(t('removed'))
+        }, 'remove')
+      }
+
+      function field(label, control) {
+        return h('label', { className: 'dsh-am-field' },
+          h('span', { className: 'dsh-am-fieldLabel' }, label),
+          control)
+      }
+
+      function renderList() {
+        const toolbar = h('div', { className: 'dsh-am-settingsToolbar' },
+          h('div', { className: 'dsh-am-settingsActions' },
+            h('button', {
+              type: 'button',
+              className: 'dsh-am-button dsh-am-buttonPrimary',
+              disabled: busy,
+              onClick: startAdd,
+            }, t('add')),
+            h('button', {
+              type: 'button',
+              className: 'dsh-am-button',
+              disabled: busy,
+              onClick: () => { void face.catalog.refresh() },
+            }, t('refresh'))))
+
+        const loading = catalog.status === 'loading' && agents.length === 0
+        const cardNodes = agents.map((agent) => {
+          const modeCount = (agent.modes ?? []).length
+          const meta = `${String(agent.protocol || 'acp').toUpperCase()} · ${t('modeCount', { count: modeCount })}`
+          return h('div', { key: agent.id, className: 'dsh-am-agentCard' },
+            h('div', { className: 'dsh-am-agentMain' },
+              h('div', { className: 'dsh-am-agentTitleRow' },
+                h('span', { className: 'dsh-am-agentName' }, agent.name)),
+              agent.description
+                ? h('div', { className: 'dsh-am-agentDesc' }, agent.description)
+                : null,
+              h('div', { className: 'dsh-am-agentMeta' }, meta),
+              h('div', { className: 'dsh-am-agentMeta' }, agent.id),
+              agent.error ? h('div', { className: 'dsh-am-agentError' }, agent.error) : null),
+            agent.editable
+              ? h('div', { className: 'dsh-am-agentActions' },
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-am-button',
+                  disabled: busy,
+                  onClick: () => startEdit(agent),
+                }, t('edit')),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-am-button dsh-am-buttonDanger',
+                  disabled: busy,
+                  onClick: () => removeAgent(agent),
+                }, t('remove')))
+              : null)
+        })
+
+        return h(React.Fragment, null,
+          toolbar,
+          catalog.status === 'error'
+            ? h('div', { className: 'dsh-am-errorText', role: 'status' },
+              catalog.error ? t('loadError', { message: catalog.error }) : t('loadFailed'),
+              ' ',
+              h('button', {
+                type: 'button',
+                className: 'dsh-am-button',
+                onClick: () => { void face.catalog.refresh() },
+              }, t('retry')))
+            : null,
+          loading ? h('div', { className: 'dsh-am-hint' }, t('loading')) : null,
+          error ? h('div', { className: 'dsh-am-errorText', role: 'status' }, error) : null,
+          notice ? h('div', { className: 'dsh-am-successText', role: 'status' }, notice) : null,
+          h('div', { className: 'dsh-am-agentList' }, cardNodes),
+          agents.length === 0 && !loading ? h('div', { className: 'dsh-am-hint' }, t('noAgents')) : null,
+          h('p', { className: 'dsh-am-hint' }, t('footerNote')))
+      }
+
+      function renderEditor() {
+        const draft = editing
+        const modes = draft.modes ?? []
+        const modeNodes = modes.length > 0
+          ? modes.map((mode) => h('span', { key: mode.id, className: 'dsh-am-modeChip' }, mode.label))
+          : [h('span', { key: 'no-modes', className: 'dsh-am-hint' }, t('formNoModes'))]
+        return h(React.Fragment, null,
+          h('div', { className: 'dsh-am-settingsHeader' },
+            h('button', {
+              type: 'button',
+              className: 'dsh-am-back',
+              disabled: busy,
+              onClick: closeEditor,
+            }, `← ${t('back')}`),
+            h('h2', { className: 'dsh-am-settingsTitle' },
+              draft.kind === 'add' ? t('formAddTitle') : t('formEditTitle'))),
+          h('div', { className: 'dsh-am-form' },
+            h('p', { className: 'dsh-am-hint' }, `${t('formId')}: ${draft.id}`),
+            field(t('formName'), h('input', {
+              className: 'dsh-am-input',
+              value: draft.name,
+              onChange: (event) => setField('name', event.target.value),
+            })),
+            field(t('formDescription'), h('textarea', {
+              className: 'dsh-am-textarea',
+              rows: 2,
+              value: draft.description,
+              onChange: (event) => setField('description', event.target.value),
+            })),
+            field(t('formProtocol'), h('div', { className: 'dsh-am-hint' }, 'ACP')),
+            field(t('formCommand'), h('input', {
+              className: 'dsh-am-input',
+              value: draft.command,
+              onChange: (event) => setField('command', event.target.value),
+            })),
+            field(t('formArgs'), h('textarea', {
+              className: 'dsh-am-textarea',
+              rows: 3,
+              value: draft.argsText,
+              onChange: (event) => setField('argsText', event.target.value),
+            })),
+            field(t('formCwd'), h('input', {
+              className: 'dsh-am-input',
+              value: draft.cwd,
+              onChange: (event) => setField('cwd', event.target.value),
+            })),
+            h('div', { className: 'dsh-am-field' },
+              h('span', { className: 'dsh-am-fieldLabel' }, t('formModes')),
+              h('div', { className: 'dsh-am-modeList' }, modeNodes),
+              h('p', { className: 'dsh-am-hint' }, t('formModesHint'))),
+            error ? h('div', { className: 'dsh-am-errorText', role: 'status' }, error) : null,
+            notice ? h('div', { className: 'dsh-am-successText', role: 'status' }, notice) : null,
+            h('div', { className: 'dsh-am-formActions' },
+              h('button', {
+                type: 'button',
+                className: 'dsh-am-button',
+                disabled: busy,
+                onClick: closeEditor,
+              }, t('cancel')),
+              h('button', {
+                type: 'button',
+                className: 'dsh-am-button',
+                disabled: busy,
+                onClick: testConnection,
+              }, busy && busyAction === 'test' ? t('testing') : t('test')),
+              h('button', {
+                type: 'button',
+                className: 'dsh-am-button dsh-am-buttonPrimary',
+                disabled: busy,
+                onClick: saveAgent,
+              }, busy && busyAction === 'save' ? t('saving') : t('save')))))
+      }
+
+      return h(React.Fragment, null,
+        h(Styles),
+        h('div', { className: 'dsh-am-settings' },
+          editing === null
+            ? h(React.Fragment, null,
+              h('div', { className: 'dsh-am-settingsHeader' },
+                h('h2', { className: 'dsh-am-settingsTitle' }, t('title')),
+                h('p', { className: 'dsh-am-settingsIntro' }, t('intro'))),
+              renderList())
+            : renderEditor()))
+    }
+
     function HideShippedPreset() {
       return null
     }
 
     return {
-      inject: ['slots', 'sessions', 'remote', 'remote.agentPresets', 'modelDirectories'],
+      __test: {
+        createCatalogStore,
+        deriveView,
+        chooseNativeSelection,
+        chooseProviderSelection,
+        resolveAgentMode,
+        modelProviderGroup,
+        modelDisplayName,
+        currentModelLabel,
+      },
+      inject: [
+        'slots',
+        'sessions',
+        'remote',
+        'remote.agentPresets',
+        'modelDirectories',
+        'connection',
+        'locale',
+      ],
       apply(ctx) {
+        ctx.effect(
+          () => ctx.locale.register(AGENT_LOCALE_NAMESPACE, AGENT_LOCALE_DICTIONARIES),
+          'dsh-agent-mode: translations',
+        )
+        const t = ctx.locale.bind(AGENT_LOCALE_NAMESPACE)
+        const catalog = createCatalogStore(ctx.connection)
+        void catalog.refresh()
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          ctx.effect(() => {
+            const onFocus = () => {
+              void catalog.refresh()
+            }
+            window.addEventListener('focus', onFocus)
+            return () => window.removeEventListener('focus', onFocus)
+          }, 'dsh-agent-mode: refresh agents on focus')
+        }
         const face = {
+          catalog,
+          t,
           directory(sessionId) {
             try {
               return ctx.modelDirectories.directoryFor(sessionId)
@@ -1049,6 +1705,18 @@ window.__ModuleLoader__.load({
               return errorMessage(reason)
             }
           },
+        }
+
+        try {
+          ctx.slots.inject('settings.section', () => ctx.slots.register({
+            name: 'settings.section',
+            id: 'agents',
+            order: 25,
+            label: () => t('nav'),
+            inject: () => ({ face, t }),
+          }, SettingsAgents))
+        } catch (error) {
+          console.error('dsh-agent-mode: settings page registration failed', error)
         }
 
         ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
