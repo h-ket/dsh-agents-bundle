@@ -61,17 +61,23 @@ window.__ModuleLoader__.load({
       formArgs: 'Arguments (one per line)',
       formCwd: 'Working directory',
       formEnv: 'Environment variables',
-      formEnvHint: 'One NAME=value per line. Values are stored in this Agent definition; do not put secrets here.',
+      formEnvHint: 'One NAME=value per line. Values are stored in this Agent definition; do not put secrets here — use the secret references below.',
       formEnvInvalid: 'Use one NAME=value per line; names cannot be empty, contain spaces, or repeat.',
+      formEnvPlaceholder: 'KEY=value',
+      formSecretEnv: 'Secret environment references',
+      formSecretEnvHint: 'One NAME=REF per line. Each REF names a DSH credential resolved at launch and reconnect; only the reference name is stored here, never the secret value.',
+      formSecretEnvInvalid: 'Use one NAME=REF per line with valid identifiers; secret variables must not reuse a plain environment variable name.',
+      formSecretEnvPlaceholder: 'NAME=CREDENTIAL_REF',
       formShell: 'System shell',
       formShellHint: 'Auto uses the system shell on Windows (needed for .cmd scripts) and launches directly elsewhere.',
       formShellAuto: 'Auto (platform default)',
       formShellOn: 'On',
       formShellOff: 'Off',
       formToolBridge: 'DSH tool bridge',
-      formToolBridgeHint: 'Off by default. "Skills (read-only MCP)" gives this Agent a session-scoped bridge to list and load DSH skills. Restarting the Agent closes its bridges.',
+      formToolBridgeHint: 'Off by default. "Skills (read-only MCP)" gives this Agent a session-scoped bridge to list and load DSH skills. "Skills + Goal (read-only MCP)" also exposes the current DSH goal. Restarting the Agent closes its bridges.',
       formToolBridgeOff: 'Off',
       formToolBridgeSkills: 'Skills (read-only MCP)',
+      formToolBridgeContext: 'Skills + Goal (read-only MCP)',
       formModes: 'Modes',
       formNoModes: 'No modes discovered yet.',
       formModesHint: 'Test connection discovers modes. Saving without a test probes the agent automatically.',
@@ -143,17 +149,23 @@ window.__ModuleLoader__.load({
       formArgs: '参数（每行一个）',
       formCwd: '工作目录',
       formEnv: '环境变量',
-      formEnvHint: '每行一个 NAME=value，保存在此 Agent 的定义中；暂不支持密钥环境变量，请勿填写密钥。',
+      formEnvHint: '每行一个 NAME=value，保存在此 Agent 的定义中；请勿填写密钥，密钥请使用下方的凭据引用。',
       formEnvInvalid: '每行一个 NAME=value；变量名不能为空、包含空格或重复。',
+      formEnvPlaceholder: 'KEY=value',
+      formSecretEnv: '密钥环境变量引用',
+      formSecretEnvHint: '每行一个 NAME=REF。REF 是 DSH 凭据引用名，在每次启动/重连时解析；此处只保存引用名，绝不保存密钥值。',
+      formSecretEnvInvalid: '每行一个 NAME=REF，均须为合法标识符；密钥变量不得与普通环境变量同名。',
+      formSecretEnvPlaceholder: 'NAME=CREDENTIAL_REF',
       formShell: '系统 shell',
       formShellHint: '自动：Windows 下使用系统 shell（.cmd 脚本需要），其他平台直接启动。',
       formShellAuto: '自动（平台默认）',
       formShellOn: '开启',
       formShellOff: '关闭',
       formToolBridge: 'DSH 工具桥',
-      formToolBridgeHint: '默认关闭。“Skills（只读 MCP）”为该 Agent 创建会话级桥，用于列出并加载 DSH skills；重启 Agent 会关闭桥。',
+      formToolBridgeHint: '默认关闭。“Skills（只读 MCP）”为该 Agent 创建会话级桥，用于列出并加载 DSH skills；“Skills + Goal（只读 MCP）”还会暴露当前 DSH goal。重启 Agent 会关闭桥。',
       formToolBridgeOff: '关闭',
       formToolBridgeSkills: 'Skills（只读 MCP）',
+      formToolBridgeContext: 'Skills + Goal（只读 MCP）',
       formModes: '模式',
       formNoModes: '尚未发现模式。',
       formModesHint: '“测试连接”会探测模式；不测试直接保存时会自动探测。',
@@ -1417,6 +1429,22 @@ window.__ModuleLoader__.load({
       return env
     }
 
+    function parseSecretEnvText(text, plainEnv = {}) {
+      const secretEnv = {}
+      const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/
+      for (const [name, rawValue] of Object.entries(parseEnvText(text))) {
+        const reference = rawValue.trim()
+        if (!identifier.test(name) || !identifier.test(reference)) {
+          throw new Error('invalid secret environment reference')
+        }
+        if (Object.prototype.hasOwnProperty.call(plainEnv, name)) {
+          throw new Error('secret environment name overlaps plain environment')
+        }
+        secretEnv[name] = reference
+      }
+      return secretEnv
+    }
+
     function draftFromAgent(agent) {
       return {
         kind: 'edit',
@@ -1436,6 +1464,7 @@ window.__ModuleLoader__.load({
         discoverModels: agent.discoverModels,
         toolBridge: agent.toolBridge ?? 'off',
         envText: envToText(agent.launch?.env),
+        secretEnvText: envToText(agent.launch?.secretEnv),
         shellMode: agent.launch?.shell === true
           ? 'on'
           : agent.launch?.shell === false
@@ -1447,6 +1476,7 @@ window.__ModuleLoader__.load({
 
     function draftToPayload(draft) {
       const env = parseEnvText(draft.envText)
+      const secretEnv = parseSecretEnvText(draft.secretEnvText, env)
       const shellMode = draft.shellMode ?? 'auto'
       return {
         id: draft.id,
@@ -1458,6 +1488,7 @@ window.__ModuleLoader__.load({
           args: splitArgsText(draft.argsText),
           ...(draft.cwd.trim().length > 0 ? { cwd: draft.cwd.trim() } : {}),
           ...(Object.keys(env).length === 0 ? {} : { env }),
+          ...(Object.keys(secretEnv).length === 0 ? {} : { secretEnv }),
           ...(shellMode === 'on' ? { shell: true } : shellMode === 'off' ? { shell: false } : {}),
         },
         modes: (draft.modes ?? []).map((mode) => ({
@@ -1473,7 +1504,9 @@ window.__ModuleLoader__.load({
         ...(draft.metadata === undefined ? {} : { metadata: draft.metadata }),
         ...(draft.modelContextWindow === undefined ? {} : { modelContextWindow: draft.modelContextWindow }),
         ...(draft.discoverModels === undefined ? {} : { discoverModels: draft.discoverModels }),
-        ...(draft.toolBridge === 'skills' ? { toolBridge: 'skills' } : {}),
+        ...(draft.toolBridge === 'skills' || draft.toolBridge === 'context'
+          ? { toolBridge: draft.toolBridge }
+          : {}),
       }
     }
 
@@ -1598,6 +1631,7 @@ window.__ModuleLoader__.load({
           discoverModels: undefined,
           toolBridge: 'off',
           envText: '',
+          secretEnvText: '',
           shellMode: 'auto',
           probe: null,
         })
@@ -1622,7 +1656,7 @@ window.__ModuleLoader__.load({
           if (!current) return current
           const next = { ...current, [field]: value }
           if (field === 'command' || field === 'argsText' || field === 'cwd'
-            || field === 'envText' || field === 'shellMode') {
+            || field === 'envText' || field === 'secretEnvText' || field === 'shellMode') {
             next.modes = []
             next.probe = null
           }
@@ -1638,6 +1672,11 @@ window.__ModuleLoader__.load({
           parseEnvText(draft.envText)
         } catch {
           return t('formEnvInvalid')
+        }
+        try {
+          parseSecretEnvText(draft.secretEnvText, parseEnvText(draft.envText))
+        } catch {
+          return t('formSecretEnvInvalid')
         }
         return ''
       }
@@ -1740,7 +1779,13 @@ window.__ModuleLoader__.load({
             }
             setRowTests((current) => ({
               ...current,
-              [agent.id]: { status: 'error', message: probeErrorMessage(reason, t) },
+              [agent.id]: {
+                status: 'error',
+                message: /secret environment|overlaps plain environment|invalid environment/i
+                  .test(errorMessage(reason))
+                  ? t('formSecretEnvInvalid')
+                  : probeErrorMessage(reason, t),
+              },
             }))
           } finally {
             if (rowControllers.current.get(agent.id) === controller) {
@@ -2068,19 +2113,36 @@ window.__ModuleLoader__.load({
               onChange: (event) => setField('cwd', event.target.value),
             })),
             h('div', { className: 'dsh-am-field' },
-              h('span', { className: 'dsh-am-fieldLabel' }, t('formEnv')),
+              h('label', { className: 'dsh-am-fieldLabel', htmlFor: 'dsh-am-env' }, t('formEnv')),
               h('textarea', {
+                id: 'dsh-am-env',
+                'aria-describedby': 'dsh-am-env-hint',
                 className: 'dsh-am-textarea dsh-am-envInput',
                 rows: 3,
                 value: draft.envText,
-                placeholder: 'KEY=value',
+                placeholder: t('formEnvPlaceholder'),
                 spellCheck: false,
                 onChange: (event) => setField('envText', event.target.value),
               }),
-              h('p', { className: 'dsh-am-hint' }, t('formEnvHint'))),
+              h('p', { id: 'dsh-am-env-hint', className: 'dsh-am-hint' }, t('formEnvHint'))),
             h('div', { className: 'dsh-am-field' },
-              h('span', { className: 'dsh-am-fieldLabel' }, t('formShell')),
+              h('label', { className: 'dsh-am-fieldLabel', htmlFor: 'dsh-am-secret-env' }, t('formSecretEnv')),
+              h('textarea', {
+                id: 'dsh-am-secret-env',
+                'aria-describedby': 'dsh-am-secret-env-hint',
+                className: 'dsh-am-textarea dsh-am-envInput',
+                rows: 3,
+                value: draft.secretEnvText,
+                placeholder: t('formSecretEnvPlaceholder'),
+                spellCheck: false,
+                onChange: (event) => setField('secretEnvText', event.target.value),
+              }),
+              h('p', { id: 'dsh-am-secret-env-hint', className: 'dsh-am-hint' }, t('formSecretEnvHint'))),
+            h('div', { className: 'dsh-am-field' },
+              h('label', { className: 'dsh-am-fieldLabel', htmlFor: 'dsh-am-shell' }, t('formShell')),
               h('select', {
+                id: 'dsh-am-shell',
+                'aria-describedby': 'dsh-am-shell-hint',
                 className: 'dsh-am-input',
                 value: draft.shellMode,
                 onChange: (event) => setField('shellMode', event.target.value),
@@ -2088,17 +2150,20 @@ window.__ModuleLoader__.load({
               h('option', { value: 'auto' }, t('formShellAuto')),
               h('option', { value: 'on' }, t('formShellOn')),
               h('option', { value: 'off' }, t('formShellOff'))),
-              h('p', { className: 'dsh-am-hint' }, t('formShellHint'))),
+              h('p', { id: 'dsh-am-shell-hint', className: 'dsh-am-hint' }, t('formShellHint'))),
             h('div', { className: 'dsh-am-field' },
-              h('span', { className: 'dsh-am-fieldLabel' }, t('formToolBridge')),
+              h('label', { className: 'dsh-am-fieldLabel', htmlFor: 'dsh-am-tool-bridge' }, t('formToolBridge')),
               h('select', {
+                id: 'dsh-am-tool-bridge',
+                'aria-describedby': 'dsh-am-tool-bridge-hint',
                 className: 'dsh-am-input',
                 value: draft.toolBridge ?? 'off',
                 onChange: (event) => setField('toolBridge', event.target.value),
               },
               h('option', { value: 'off' }, t('formToolBridgeOff')),
-              h('option', { value: 'skills' }, t('formToolBridgeSkills'))),
-              h('p', { className: 'dsh-am-hint' }, t('formToolBridgeHint'))),
+              h('option', { value: 'skills' }, t('formToolBridgeSkills')),
+              h('option', { value: 'context' }, t('formToolBridgeContext'))),
+              h('p', { id: 'dsh-am-tool-bridge-hint', className: 'dsh-am-hint' }, t('formToolBridgeHint'))),
             h('div', { className: 'dsh-am-field' },
               h('span', { className: 'dsh-am-fieldLabel' }, t('formModes')),
               h('div', { className: 'dsh-am-modeList' }, modeNodes),

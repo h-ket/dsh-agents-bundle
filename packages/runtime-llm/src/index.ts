@@ -981,12 +981,13 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
     targetReasoningEffort: string | undefined,
     signal: AbortSignal,
   ): Promise<SessionEntry> {
+    const releasedError = (): LlmError => runtimeFailure(
+      'RUNTIME_SESSION_RELEASED',
+      `DSH session ${dshSessionId} was released before its external session was ready.`,
+    )
     const ensureActive = (): void => {
       if (!signal.aborted) return
-      throw runtimeFailure(
-        'RUNTIME_SESSION_RELEASED',
-        `DSH session ${dshSessionId} was released before its external session was ready.`,
-      )
+      throw releasedError()
     }
     ensureActive()
     const cwd = await this.options.resolveCwd(dshSessionId)
@@ -1041,8 +1042,24 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
               { cwd, ...mcpServerOption },
             )
           } catch (error) {
-            if (signal.aborted) throw error
-            const definitive = isDefinitiveResumeFailure(error)
+            if (signal.aborted) throw releasedError()
+            let definitive = isDefinitiveResumeFailure(error)
+            if (!definitive && typeof this.options.runtime.listSessions === 'function') {
+              let listed: readonly { readonly id: string }[] | undefined
+              try {
+                listed = await this.options.runtime.listSessions({ cwd })
+              } catch {
+                if (signal.aborted) {
+                  throw releasedError()
+                }
+                // Listing is optional reconciliation; keep the binding on lookup failure.
+              }
+              if (signal.aborted) throw releasedError()
+              if (listed !== undefined
+                && !listed.some((session) => session.id === stored.runtimeSessionId)) {
+                definitive = true
+              }
+            }
             if (definitive) await removeSessionBinding(bindings, dshSessionId)
             throw runtimeFailure(
               'RUNTIME_RESUME_FAILED',

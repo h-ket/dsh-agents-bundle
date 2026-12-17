@@ -115,6 +115,14 @@ export interface RuntimeSession {
   readonly reasoningEffort?: string
 }
 
+/** Summary of one session known to an external runtime (for example ACP session/list). */
+export interface RuntimeSessionSummary {
+  readonly id: string
+  readonly cwd: string
+  readonly title?: string
+  readonly updatedAt?: string
+}
+
 export interface RuntimePromptTextPart {
   readonly type: 'text'
   readonly text: string

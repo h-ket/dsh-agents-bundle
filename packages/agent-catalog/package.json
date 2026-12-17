@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-catalog",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Generic external-agent definitions, activation, provider routing, and management RPC for DSH Agents.",
   "type": "module",
   "main": "./dist/index.js",

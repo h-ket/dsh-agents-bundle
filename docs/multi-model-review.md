@@ -605,3 +605,211 @@ v0.1.5 的核心新特性——按会话、默认关闭的只读 skills MCP 桥�
 - **已落地**：V6（初始化占位/并发保护）、V7（effort 预检与半应用防护）、G4 的关键窗口（初始化期间 release 中止并清理）、V8/G6（加载 consumer 的 excludedSkills 并集与 usable() 亲和过滤）、V15/G19（RUNTIME_* 错误码归一）、V16（reconcile/unregister 隔离）、V17 主要缺口（1MiB/413、RUNTIME_TOOL_BRIDGE_UNAVAILABLE、bridge 生命周期/错误重试、超时、取消、并发上限、关闭幂等）、V18/G13（错误卫生，日志与受控错误）、V19（默认 8 并发 + 体积预检）、V21 主要形状校验、V22（requestId 取消）、V23（fallback 不升级持久拒绝）、V24（provider 校验 fail-closed 与 RPC 注册日志）、M1c（指令去重绑定持久化）、M2（rc.3 锁/类型）、M3/H4（compat-probe）、M5（smoke-capabilities）。
 - **仍开放**：V29 人工持有迭代器不消费时 generator 清理（shipped for-await 正常）；V25/V26 a11y/i18n、V27 真实 CLI 全能力 smoke/CI、V28 打包边缘、V30 其余格式细项；V21+ 完整 MCP 规范（SSE/progress/resources/prompts）与真实 GUI 回归。不宣称 v0.1.6 已解决所有低优先级观察项。
 - **验证**：101 个自动化测试通过；`compat:probe` 与 `smoke:capabilities` 通过；v0.1.6 仍以 LLM provider seam 交付，v0.2 原生深度接入作为 ADR 决策出口而非既成事实。
+
+---
+
+## 五审：v0.1.7 单 Agent 能力收束深审（hy4-flash）
+
+| 项 | 值 |
+|---|---|
+| 审查对象 | v0.1.7 工作区（commit `6d685b9` / tag `v0.1.6` 之上的**未提交**改动，39 文件约 +1110/−107 行） |
+| 审查日期 | 2026-12-17 |
+| 审查模型 | **hy4-flash**（本节作者；四个并行分域子审查（bridge / runtime / catalog / docsui）的结论经本模型逐条复核去重，运行探针实证由子审查完成） |
+| 开发执行模型 | DeepSeek V4.1 Flash 1214（未修改被审代码） |
+| 审查方法 | 全量 diff 与新增代码逐行通读 ＋ 从 `app.asar` 解出 DSH rc.3 `dsh-credentials`/`dsh-goal`/`dsh-tool-skill` 源码逐行核对契约 ＋ ACP SDK 2.15.0 v1 stable zod schema 比对 ＋ 真实 SDK/fake spawnImpl 故障注入（envProvider close 竞态、100 页截断、畸形列表、resume/list 取消）＋ `verify`/`compat:probe`/`smoke:capabilities` 实跑 ＋ staged dist 哈希抽样；未修改任何被审代码 |
+| 测试基线 | `node scripts/workspace.mjs verify` **110/110 通过**（本模型亲自实跑，fail 0）；分包计数 6/9/18/31/26/2/1/4/2/11 与执行记录声明精确吻合 |
+| 只读声明 | 除本文件追加本节外未修改任何项目文件；探针脚本仅在系统临时目录 |
+
+### 结论概述
+
+v0.1.7 三项新能力的主线实现**正确且与 DSH rc.3 契约吻合**：`context` 模式的 `goal_get` 字段与 `ctx.goals.get(agent)` 逐字段一致、零写工具；`secretEnv` 的标识符规则与 DSH `REF_PATTERN` 逐字符相同、只落引用名、错误不泄密钥、缺服务/空值/异常 fail-closed、每次 spawn 重解析支持轮换；`session/list` 请求形状与 SDK v1 schema 一致、能力门控与绑定核对主分支正确。历轮 V1–V30 与 H/T/G 系列修复经四个分域逐条复核**全部仍在位**（含事件管线自愈、连接死亡重连、配置写串行、桥协议校验/错误卫生/并发上限、boss 过滤与快照完整性），110 测试、版本一致性与 staged 产物新鲜度均属实。
+
+本轮新发现集中在**新引入的异步窗口与文档同步**：三个分域**独立实证**同一个中优先级竞态——envProvider 解析期间 `close()`/`dispose()` 后仍 spawn 子进程（W1，违反 v0.1.7 宣称的取消 fail-closed）；`session/list` 的两个"成功但无会话"误判路径可静默清除外部会话绑定（W2）；取消落在 resume 阶段时错误码与声明不一致（W3）。文档侧新出现 Goal 桥与 secretEnv 的当前态矛盾（W4）。无高优先级 NEW，但 W1/W2 属"声称已闭环却实际有边缘缺口"，建议 v0.1.7 封版前处理。
+
+---
+
+### 一、中优先级
+
+#### W1（中）【NEW，三分域独立实证】`envProvider` 异步解析窗口内 `close()`/`dispose()` 后仍 spawn —— 子进程与已解析密钥泄漏，取消不 fail-closed
+
+- **位置**：`packages/runtime-acp/src/transport.ts` L111-117（`await envProvider()` 前后仅检查 `this.child`）、L165-168（`close()` 只清 `child`，无 closed 标志）；`packages/runtime-acp/src/runtime.ts` L796-812（`dispose()` 先 `transport.close()`，不等待在途 `connecting`）；`packages/agent-catalog/src/acp-backend.ts` L131-136（probe abort handler 调 `dispose()`）。
+- **机制链**：v0.1.7 新增 `await envProvider()`（含 `await context.resolveSecretEnv(...)`，可做文件 I/O/等锁），形成可观的异步窗口。`close()` 在 `child === undefined` 时直接返回；envProvider 随后 resolve，L116 第二次 `if (this.child) throw` 为假 → `spawnProcess()` 在 close 之后执行并赋值 `this.child`；`ensureConnection()` 在 `await transport.connect` 后亦无 disposed 二次检查，把 live connection 写回已 disposed 的 runtime。probe 的 abort handler 已调过一次 `dispose()`，finally 的第二次 `dispose()` 因幂等早退，**刚 spawn 的子进程无人 kill**。
+- **实证**：三个子审查各自用真实 dist + `spawnImpl` 注入 + 门控 envProvider 复现：`connect()` 未 await → `await transport.close()` → 放行 gate → `SPAWN_COUNT_AFTER_CLOSE = 1`、`connect resolved`（RACE CONFIRMED，三份一致）。
+- **影响**：凭据解析稍慢时，连接测试超时或用户取消后，外部 CLI 仍**带着已解析密钥**启动并滞留；probe RPC 已返回但后台进程泄漏，与执行记录 §2 "取消 → fail-closed" 声明不符。
+- **建议**：给 `StdioAcpTransport` 加 `closed` 标志并在 `await envProvider()` 后复查；`AcpAgentRuntime.dispose()` 等待在途 `connecting` 完成后关闭最终 connection；envProvider 接入 AbortSignal；补"慢凭据 + abort/timeout 不残留子进程"的负路径测试（spawnImpl 计数）。
+
+#### W2（中）【NEW×2 合并】`session/list` 的"成功但无会话"误判可静默清除外部会话绑定
+
+- **位置**：`packages/runtime-acp/src/runtime.ts` L598-617（100 页硬上限、畸形响应兜底 `[]`、非字符串 `nextCursor` 静默结束）、`packages/runtime-llm/src/index.ts` L1048-1051/L1063（列表成功且不含 id → `definitive` → `removeSessionBinding`）。
+- **机制**：① `nextCursor` 每页唯一时 100 页上限直接返回已收集列表，无 `truncated` 标志；② SDK v1 `bindings.js` 对 `session/list` 无 `mapResponse`（不校验响应体），agent 返回 `{sessions: null, nextCursor: 123}` 时 `listSessions()` 返回 `[]` 且不抛错。两者都与"确实没有会话"不可区分 → reconciliation 判 definitive → 清绑定、下一轮新建外部会话。
+- **实证**：真实 SDK + fake agent 复现：infinite-cursor 模式请求恰好 100 次、无截断信号；畸形响应返回 `[]` 不抛错。
+- **影响**：真实大工作区/长历史 agent 或畸形响应下静默丢失 DSH↔外部会话映射，外部上下文丢失，用户只见通用 "cleared" 文案。
+- **建议**：触顶或畸形响应抛 `AgentRuntimeError('PROTOCOL_ERROR')`（或返回 `truncated` 标志），reconciliation 遇协议错误按非 definitive 保留绑定；补畸形响应/100 页截断负路径测试。
+
+#### W3（中）【NEW，与执行记录声明不符】取消落在 resume 阶段时错误码不是 `RUNTIME_SESSION_RELEASED`
+
+- **位置/证据**：`packages/runtime-llm/src/index.ts` L1044（`if (signal.aborted) throw error`）对比 L1053-1060（list 阶段取消 → `RUNTIME_SESSION_RELEASED`）；执行记录 v0.1.7 §3 L59 声称"取消时返回 `RUNTIME_SESSION_RELEASED`"。真实 dist 复现：abort 在 `resumeSession` 等待中 → `RUNTIME_UNAVAILABLE`（transient transport failure）；abort 在 `listSessions` 等待中 → `RUNTIME_SESSION_RELEASED`。现有测试只覆盖 mcpServers 解析阶段的 release。
+- **建议**：resume catch 的 abort 分支统一 `runtimeFailure('RUNTIME_SESSION_RELEASED', ...)`；补两条取消路径测试。
+
+#### W4（中）【NEW，v0.1.7 文档当前态矛盾】新能力文档与代码自相矛盾
+
+- **位置**：`docs/acceptance-checklist.md` L204/L206（"子代理/团队/Goal 桥尚未实现……不能调用 Goal"）与同文件 L18-19 明确 context 模式提供只读 `goal_get` 直接冲突；`packages/runtime-llm/README.md` L32（"General DSH tool/team/goal bridges are not implemented"，且把 skills 桥写为 "in v0.1.6"，实为 v0.1.5 引入）；`docs/architecture.md` L124（"未提供密钥环境变量"）、L152（"密钥环境变量暂不支持"）与 v0.1.7 secretEnv 表单/CHANGELOG/README 冲突。
+- **另**：`docs/architecture.md` L124 "已删除的 DSH 会话可能留下绑定记录"为 V14 残留（README/acceptance 已更正，此处漏改，实现早有 M1a 惰性清理）。
+- **建议**：五处统一为当前态——"通用写入/Goal 修改桥未实现；只读 `goal_get` 由 context 模式提供（默认关闭）"、"表单支持 env/secretEnv/shell/toolBridge 三档"、"agents 服务可用时惰性清理绑定"。属纯文档，v0.1.7 发布前应修。
+
+#### W5（中）【NEW，V25 同族但为新增控件】`secretEnv` 文本域无程序化 label 关联
+
+- **位置**：`packages/agent-mode/client.js` L2116-2126（textarea 与 toolBridge 下拉 L2138-2148 均为 `div + span` 伪标签），对照 `field()` 助手 L1871-1875 用 `<label>` 包裹实现隐式 label。
+- **影响**：视障用户遇到无名称的多行输入框；v0.1.8 a11y 清单若只按 V25 原四项修复会漏掉新控件。
+- **建议**：改用 `field(t('formSecretEnv'), textarea)` 或 id + `<label htmlFor>`，hint 加 `aria-describedby`。
+
+---
+
+### 二、低优先级 / 观察项
+
+| ID | 位置 | 内容 |
+|---|---|---|
+| W6 | `runtime-llm/src/index.ts` L704-708/L1048；`runtime/src/runtime.ts` L23 | `listSessions` 无 signal/timeout，`releaseSession` 的 `await initializing.done` 在 agent 不响应 `session/list` 时可无限等待（resume 同样，属既有面）。建议加 `options.signal` 并给 reconciliation 探测设短超时按非 definitive 处理 |
+| W7 | `runtime-acp/src/runtime.ts` L603-611 | 跨页重复 `sessionId` 未去重（重复游标循环保护有效）；公开 API 可返回重复摘要，对 `.some(id)` 核对无影响 |
+| W8 | `runtime-llm/src/index.ts` L1063 → L540-549 | definitive 清绑定时只 `store.remove`，不 best-effort `runtime.close(stored.runtimeSessionId)`；若 W2 误判则外部会话成孤儿。建议清理时尝试关闭 |
+| W9 | `runtime/src/mock.ts` | `MockAgentRuntime` 未实现新增的可选 `listSessions`，使用 mock 的测试无法覆盖核对分支（契约一致性无测试） |
+| W10 | `service.ts` L624-628；Cordis `reflect.ts` L280-289 | `ctx.get('credentials', false)` 的第二参是 `strict` 而非 "required/optional"，`false` 允许非 ACTIVE provider；DSH 自身用默认 strict。非活跃窗口可能把陈旧凭据注入子进程，建议改默认 strict 或明确注释为有意 |
+| W11 | `skill-bridge.ts` L142-168 | `formatGoal` 无长度截断，DSH `resolveObjective` 只校验非空；超长 objective 无界流入外部云模型，与 skills 的 16k/48k 截断不对称。建议加 `maxGoalChars`（surrogate-safe） |
+| W12 | `agent-tool-bridge/src/index.ts` L346-353；`skill-bridge.ts` L174-178 | `tools/call` 只检查 `params.arguments` 是对象，不按 `inputSchema` 校验；`goal_get` 收 `{foo:'bar'}` 仍返回目标。只读语义未破，属协议合规缺口 |
+| W13 | `service.ts` L618-634；`acp-backend.ts` L109；`transport.ts` L96 | `resolveSecretEnv(secretEnv, signal?)` 的 signal 在生产路径不可达（envProvider 签名无 signal、DSH `resolve(ref)` 也无 signal），取消分支为死代码；与 W1 叠加放大泄漏窗口。建议接入 signal 或删形参并文档化为不可取消 |
+| W14 | `transport.ts` L122；`service.ts` L273-282 | secretEnv 目标名只禁与 `launch.env` 同名，可覆盖 ambient `PATH`/`HOME`/`NODE_OPTIONS`（providedEnv 合并优先级最高）。按设计工作但反直觉，建议保留名黑名单或文档明确 |
+| W15 | `agent-tool-bridge/src/index.ts` L296/L326；`agent-tool-bridge/README.md` L3/L7 | 桥 `serverInfo.version` 默认仍为 `'0.1.6'`（包版本已 0.1.7），README 停留 v0.1.6；外部 Agent initialize 看到陈旧版本。建议同步 |
+| W16 | `service.ts` L350-363 vs `acp-backend.ts` L48-65 | `activationFingerprintOf` 直接 `JSON.stringify(definition.launch)` 未排序 env/secretEnv 键，而 sessionFingerprint 排序；仅重排 secretEnv 文本行序即触发全部 runtime/provider 重建与会话中断。建议 canonical 序列化并补测试 |
+| W17 | `catalog.test.mjs` L289-325/L327-413/L678-763 | secretEnv 测试缺口：唯一 probe 测试用 fake backend 直接调 `resolveSecretEnv` 绕过真实 envProvider 接线；未测 resolve 抛错/空串/非字符串、同 ref 轮换值、`toolBridge:'off'` 归一化、W16 键序稳定性。此类缺口可让 W1/W13 类回归穿过 110 测试门禁 |
+| W18 | `client.js` L2122/L64/L150/L1741-1786/L1509-1511 | 新增 secretEnv 占位符 `'NAME=CREDENTIAL_REF'` 硬编码英文（V26 同族）；EN `formEnvHint` 未像 ZH 那样指向新 secretEnv 字段；行级 Test/`runtimeSettingsChanged` 不经 `validateDraft`，存量非法 secretEnv 定义触发英文原文错误或同步抛出无提示 |
+| W19 | `scripts/compat-probe.mjs` L56-91 | DSH_INSTALL_DIR 为 app.asar 虚拟路径时外部 Node 下运行时源码检查静默跳过，仍打印总括 "OK" + exit 0；执行记录"含运行中 DSH 源码特征"只在应用内置 Node 下成立。建议跳过时 WARN / JSON 标记 `runtimeChecks:'skipped'` |
+| W20 | 既有低项 | M4（`quoteCmd` `\"`）、L5（非 Windows 进程树清理）、V29（手工迭代器）、V25/V26（菜单焦点与硬编码英文）、V27（真实 CLI 全能力 smoke/CI）、V28（打包边缘）经确认仍开放；文档已如实列为 v0.1.8 项，无隐瞒 |
+
+---
+
+### 三、声明核验与历史修复状态
+
+| 声明 / 历史项 | 结论 | 关键证据 |
+|---|---|---|
+| 110 测试通过、分包计数 | **PASS** | 本模型实跑 verify 110/110，fail 0；子审查静态 `^test(` 计数 110，分包 6/9/18/31/26/2/1/4/2/11 全吻合 |
+| `context` 模式 goal_get 只读与 DSH 契约 | **PASS** | `ctx.goals.get(agent) → GoalView\|undefined`（dsh-goal `@Remote('get')`）；`skill-bridge.ts` L142-188 字段逐一对上 `GoalView`，零写工具，`tools/list` 全 `readOnlyHint:true` |
+| secretEnv 契约、fail-closed、错误卫生、不落值 | **PASS** | DSH `REF_PATTERN` 与 `ENVIRONMENT_NAME_PATTERN` 逐字符相同；`resolve(ref)→{value,source}\|undefined`；service L626-649 拒空/非字符串、错误只含目标名；view/fingerprint 仅引用名；envProvider 每次 spawn 重解析、支持轮换 |
+| `session/list` 形状/门控/核对主分支 | **PASS（边缘见 W2/W3）** | SDK v1 `zListSessionsRequest/Response`、`zSessionInfo`（updatedAt 为 string）逐形状一致；能力门控 L579-585；list 含 id 保留、抛错保留、空则清除且用 cleared 文案 |
+| `compat:probe` 覆盖 credentials/goal 源码特征 | **PASS（降级见 W19）** | 四组特征在真实 DSH rc.3 源码逐条命中；不可读时优雅降级 exit 0 |
+| `smoke:capabilities` 真 SDK + 真桥 goal_get | **PASS** | 真 SDK/AcpAgentRuntime/HTTP 桥端到端，tools 恰为三只读工具、断言 objective/phase、断连重连后再附桥；实跑 "Capability smoke: OK" |
+| 版本 0.1.7 全包一致、staged 新鲜 | **PASS** | 根 + 10 包 + staged vendor 全 0.1.7；client.js 三份 SHA256 全等；7 个 build 包 dist 新于 src 且哈希一致（W15 仅桥内默认字符串陈旧） |
+| V1–V30 / H/T/G 历轮修复 | **全部 PASS（仍在位）** | 事件管线单一错误源+泵自愈+排空（runtime.ts L642/L1001-1025）、连接死亡重连（L814-889）、mcpCapabilities 门控（L186-221）、V6 占位、V7 effort 预检、V4 配置写队列、V16/V24、桥 V18/V19/V21/V22/G5/UTF-16、G6/V8 过滤与 snapshot 完整性、M1c 指令去重持久化、M2 rc.3、H4/M5 门禁，四域逐条复核无回归 |
+| V13/V14 文档矛盾修复 | **PARTIAL** | README/acceptance 当前节已正确；`architecture.md` L124 残留 V14 旧断言，且 v0.1.7 新出现 Goal/secretEnv 矛盾（W4） |
+| 真实 DevEco `session/list` 实例级探测 | **诚实标注未做** | 执行记录 L61 / CHANGELOG L34 明确：协议形状用真实 SDK fake agent 验证，真实实例级待授权探针/人工验收 |
+
+---
+
+### 四、正面确认（本轮验证成立）
+
+1. **三项新能力主线正确**：goal_get 与 DSH GoalView 逐字段一致且零写工具；secretEnv 与 DSH 凭据契约逐字符一致、只存引用、fail-closed、可轮换；session/list 请求/映射与 SDK v1 schema 一致。
+2. **历轮修复零回归**：V 系列 30 项与 H/T/G 系列经四域逐条复核全部在位，v0.1.7 没有破坏 v0.1.5/0.1.6 的可信底座。
+3. **测试与门禁真实**：110/110 实跑；`compat:probe` 的 DSH 源码特征非空断言（app.asar 解包逐条命中）；`smoke:capabilities` 是真实 SDK + 真桥端到端而非 mock 自洽；staged 产物哈希全等。
+4. **桥安全层统一覆盖 extraTools**：`startToolBridgeServer` 对全部工具统一校验名称/重复/`readOnly`，timeout、取消、错误泛化、并发上限、G5 error 监听与 surrogate-safe 截断对 goal_get 一视同仁。
+5. **凭据不泄漏**：密钥值不进 AgentView/profile/RPC/日志/错误/UI draft；失败错误信息只含目标变量名，不透传原始异常或引用名解析值。
+6. **生命周期接线正确**：`context` 模式经 service→backend→ensureMcpServers 传递，`toolBridge` 入激活指纹（改即重建），per-session 懒启动/缓存/release+dispose 关桥，backend 生命周期测试覆盖 G7 原缺口。
+7. **密钥轮换生效**：envProvider 每次 connect/spawn 重解析，测试断言关闭后重连拿到轮换后的 `TEST_SECRET_TOKEN`，明文 env 保留，无缓存。
+8. **查询规则仍与 DSH 自身工具逐行等价**：`skill-bridge.ts` 的 scope/cwd/host、`excludedSkills` 并集、`usable()` 亲和过滤（V30 修后不再吞 host 错误）保持对齐。
+
+---
+
+### 五、处置建议（按顺序）
+
+1. **v0.1.7 封版前**：W1（envProvider 取消/释放竞态，安全语义 + 进程泄漏，三域独立实证）；W2（列表误判清绑定，触发器 + 协议错误归一）；W3（取消错误码一致）；W4（五处文档当前态矛盾，纯文档）；W5（新控件 a11y）。
+2. **v0.1.8（只修不加）**：W6/W8（list 超时与清理孤儿会话）、W7/W9（去重与 mock 契约）、W10/W13（credentials strict 与 signal 接入）、W11/W12（工具输出上限与 schema 校验）、W15（版本字符串）、W16/W17（指纹规范化与 secretEnv 测试）、W18/W19（i18n 边缘与 probe 降级提示）；配合执行记录已列的 V29/V25/V26/V27/CI 一并清理。
+3. **v0.2 前**：真实 DevEco `session/list` 实例级探测与 GUI/权限/多模型回归（执行记录已诚实标注未做）；本轮 W2 的畸形响应防护应在 H4 compat-probe 升级门禁中沉淀为常驻断言。
+
+*本节由 hy4-flash 于 2026-12-17 出具。四个并行分域子审查（bridge / runtime / catalog / docsui）的结论由本模型逐条复核、去重为 W 系列；W1 由三个分域各自实证并在源码中由本模型核对机制链，W2/W15/W16 及 110/110 verify 由本模型亲自重验/实跑；DSH app.asar 源码与 ACP SDK schema 比对由分域完成。开发执行模型 DeepSeek V4.1 Flash 1214 对报告内容保留答复权；后续修复后请在本文件追加处置记录。*
+
+---
+
+## 六审：v0.1.7 独立复审（GLM-5.3）
+
+| 项 | 值 |
+|---|---|
+| 审查对象 | v0.1.7 工作区（commit `6d685b9` / tag `v0.1.6` 之上的未提交改动，40 文件约 +1110/−107 行，其中 ~119 行为本文件四审/五审记录；实际代码增量约 990 行） |
+| 审查日期 | 2026-12-17 |
+| 审查模型 | **GLM-5.3**（本节作者；四个分域并行子审查（五审复核 / 三轮处置核验 / 新能力全新深审 / UI 与文档）的结论经本模型逐条复核合并，标注【亲自重验】的条目为本模型二次独立验证） |
+| 开发执行模型 | DeepSeek V4.1 Flash 1214（v0.1.7 全部代码、测试与文档的实际编写者） |
+| 审查方法 | 五审 W 系列逐条独立复核（含 W1 独立实证）＋ 三份处置记录共 35 项声明逐条核验 ＋ 新能力全新视角深审 ＋ 与运行中 DSH 0.3.0-rc.3 的 goals / credentials 服务活体契约及 ACP SDK 2.15.0 v1 schema 比对 ＋ `verify` / `compat:probe` / `smoke:capabilities` 全量实跑；未修改任何被审查代码 |
+| 测试基线 | `node scripts/workspace.mjs verify` **110/110 通过**（Node v26.13.1，亲自实跑）；分包计数 6/9/18/31/26/2/1/4/2/11 与执行记录声明精确吻合；`compat:probe` 通过（外部 Node 下降级，见 W19 复核）；`smoke:capabilities` 通过（skills + goal_get + 图片 + 断连重连，3 prompts / 1 resume） |
+
+### 结论概述
+
+v0.1.7 三项新能力的主线实现**经本轮独立复核后与五审结论一致地成立**：`goal_get` 与 DSH `GoalView` 活体契约逐字段吻合（含无上限目标默认 `maxGoalRounds=256` 的边缘核验）、scope 隔离确保不泄露其他会话/子代理的 goal；secretEnv 与 `ctx.credentials.resolve` 的"每次调用重解析、空值即未配置"语义吻合、密钥值经 8 条暴露面逐一复验不落任何持久层；`session/list` 请求形状与 SDK v1 schema 一致、核对主分支正确。历轮 V1–V30 / H / T / G 系列修复经 35 项处置声明核验**全部在位、零回归**。
+
+本轮对五审 W1–W5 的独立复核**无一推翻**，且两处需要修正表述：W3 应加严为"三个 abort 点仅 listSessions-抛错一处返回 `RUNTIME_SESSION_RELEASED`"（新增 L1048-1049 证据）；W4 的引用清单应剔除转述混入的 architecture.md L78（该行属 v0.1.2 历史叙述，无当前态矛盾；实际矛盾点为 acceptance L204/L206、runtime-llm/README L32、architecture L124/L152）。35 项处置声明核验 **34 PASS + 1 PARTIAL**——唯一 PARTIAL 是 M3/H4：compat-probe 实为"依赖版本 + 核心运行表面 + 目标源码特征"门禁，**H4 原意的八类低层扩展面（settings/conversation slots、connection.rpc、configEditor、volatile config、storageDomain、attachments、消息 source.form）仍无存在性探测**，H4 应继续开放并按此精确表述。本轮全新深审另得 10 项新发现（S 系列，最高中低）。
+
+---
+
+### 一、五审 W 系列独立复核状态
+
+| 项 | 结论 | 复核证据与修正 |
+|---|---|---|
+| W1（envProvider 异步窗口 spawn 泄漏） | **确认**【四方实证：五审三分域 + 本轮 w-verify + 本模型机制亲自重验】 | 机制链逐环复核：`close()` 无 closed 标志、`await envProvider()` 后复查 `if (this.child)` 对 close 竞态天然无效（close 恰清空 child）；`dispose()` 不等待在途 `connecting`；IIFE 在 connect/initialize 后均无 disposed 复查即写回 `this.connection`。w-verify 独立实证 `SPAWN_COUNT_AFTER_CLOSE = 1`。补充细节：在途 connecting 若 initialize **失败**，IIFE catch 的 `connection.close()` 会自清理子进程——泄漏主情形限定为"abort 后子进程完成 initialize（连接存活无人关）或请求悬挂"，恰是取消/超时的典型形态 |
+| W2（session/list "成功但无会话"误判） | **确认**【本模型亲自重验】 | 三环闭合：100 页上限（runtime.ts L598）无 truncated 标志；`sessions: null` 经 L603 静默折 `[]`；SDK bindings.js L545 的 `listSessions` 无 mapResponse（对照 L554 authStatus 有）不校验响应体。空列表/截断列表与"确实没有"不可区分 → definitive 清绑定 |
+| W3（取消错误码不一致） | **确认且加严** | 三个 abort 点仅一处产生声明错误码：resume 等待中 abort（L1043-1044）原样重抛原始错误；**listSessions 正常返回后发现 abort（L1048-1049）同样原样重抛**（五审未点破）；仅 listSessions 抛错且 abort（L1054-1058）才有 `RUNTIME_SESSION_RELEASED`。执行记录 §3 "取消时返回 RUNTIME_SESSION_RELEASED" 声明覆盖面过宽，与代码不符 |
+| W4（五处文档当前态矛盾） | **确认（引用清单修正）** | acceptance L204/L206、runtime-llm/README L32（双重失实：goal_get 已提供 + skills 桥实为 v0.1.5 引入）、architecture L124（双陈旧：secretEnv 已有表单 + V14 绑定清理残留）、architecture L152 均原样存在；README L283 已是正确当前态，五处应照此口径统一。**剔除五审转述中的 architecture L78**（v0.1.2 历史节，无矛盾）；architecture L152 的表单清单同时漏 toolBridge（滞后两版本） |
+| W5（secretEnv textarea 无 label 关联） | **确认** | client.js L2116-2126 与 L2138-2148 均 div+span 伪标签，对照 field() L1871-1875 |
+| W6–W20 抽查 | **仍开放（与五审一致）** | W11（formatGoal 无截断）、W12（invoke 忽略入参）、W13（生产 envProvider 不传 signal → 取消分支死代码）、W14（providedEnv 可覆盖 PATH/HOME）、W15（serverInfo.version 默认 '0.1.6'）、W16（activationFingerprintOf L350-362 未排序 launch 键序）、W18（占位符英文/EN hint 缺失/validateDraft 两条旁路）、W19（降级仍打印 OK + exit 0，仅 JSON 弱标注）——以上经本模型或子域亲自确认仍在；其余按五审 |
+
+### 二、三轮处置声明核验（35 项：34 PASS + 1 PARTIAL）
+
+- **A 组（三审/四审处置，10 项）全部 PASS**：G1/G2/V1 事件管线单一错误源 + pump 自愈 + 轮前/中止排空（pump L1001-1025 catch 仅 `void error` 后继续、promptPromise 代次守卫 L656、drain L642、activeTurn 门控 L1010-1015——本模型亲自确认机制，且 SDK AsyncQueue 拒绝为一次性语义无热自旋）；V2 连接死亡重连（L816 aborted 检查 + detachDeadConnection L891-921 + reattach 完整重放 mode/model/effort）；G3/V5 mcpCapabilities 门控（严格 ===true）；G5/V3 常驻 error 监听；V4 配置写队列串行五写点全走；V9 两 slot 已包裹；V10 staging 三重校验；V11 snapshot 完整性双分支告警；V20 surrogate-safe 截断；G8/V13/V14 根 README/acceptance 当前态已修。
+- **B 组（v0.1.6 处置，17 项）16 PASS + 1 PARTIAL**：V6 占位、V7 effort 预检先于写入、G4 释放中止在途初始化（六个 await 后 ensureActive）、V8/G6 excludedSkills 并集 + usable 镜像、V15 六码归一、V16 隔离、V17 桥测试 3→9（413/并发/超时/取消/形状/注册拒绝/incomplete）+ RUNTIME_TOOL_BRIDGE_UNAVAILABLE 重试 + acp-backend 生命周期真实 activate 路径、V18 受控错误文案、V19 并发上限 8 + Content-Length 预检、V21 形状校验（initialize 回真实版本 2025-11-25、mcp-session-id 不匹配 400）、V22 requestId 取消、V23 仅唯一时用 reject_always、V24 provider 校验 fail-closed、M1c 指令去重持久化（上限 128 + 无 id 内容摘要兜底）、M2 rc.3 零残留、M5 smoke-capabilities 真 SDK 端到端——均 PASS。**唯一 PARTIAL：M3/H4**——compat-probe 已存在并纳入 verify，M3 的 SDK 版本门禁成立，但其探测面是"dev 包版本 + LlmAdapter/Cordis/SessionId/ACP 运行表面 + 目标源码特征（tool-skill/credentials/goal）"，**未覆盖 H4 原意的八类低层扩展面**（settings/conversation slots、connection.rpc、configEditor、volatile config、storageDomain、attachments、source.form 的存在性/最小形状断言）；H4 属部分固化，应继续开放并按此表述。
+- **C 组（v0.1.7 执行记录，8 项）全部 PASS**：extraTools（Omit 防绕过 + 注册校验 + readOnlyHint）、startDshReadOnlyBridge/goal_get（受控错误三态）、三档 toolBridge 三端接线、secretEnv 全链（校验/指纹排序/AgentView 仅引用名/envProvider 每 spawn 解析）、transport connect 异步化 + 轮换测试、listSessions 门控/分页/防环 + 核对双向测试、createAcpAgentBackend 工厂 + 生命周期测试、版本 0.1.7 全包一致 + compat-probe/smoke 扩展。
+- **仍开放声明与现状一致**：M4（quoteCmd 仍 `\"`）、L10（无 CI）确未实施；五审 W 系列按其"仍开放"标注属实。
+
+### 三、本轮新发现（全新视角，S 系列）
+
+| ID | 严重度 | 位置 | 内容 |
+|---|---|---|---|
+| S1 | 中低 | `service.ts` L268-283、`client.js` L1428-1443 | **secretEnv 与 launch.env 同名冲突校验大小写敏感，Windows 下可绕过自声明不变式**：`launch.env={PATH}` + `launch.secretEnv={Path:REF}` 通过校验 → 子进程环境块出现仅大小写不同的重复键，解析顺序未定义；且 `asEnvironment` 对明文 env 名完全不校验（接受 `=`/空格），与 secretEnv 严格校验不对称。与 W14 互补：W14 是 by-design 覆盖，S1 是校验绕过。建议按平台 casefold 同名比较并统一 env 名校验 |
+| S2 | 低 | `transport.ts` L141-143、`runtime.ts` L292-304 | **stderrTail 诊断通道不遮蔽已解析密钥**：CLI 在 stderr 回显自身 env（常见）时，secretEnv 注入值经 `health().details.stderrTail` 进入本地诊断面。不进模型上下文，但与"值不进日志"声明存在张力。建议 diagnostics 输出遮蔽或文档明示 |
+| S3 | 低 | `runtime-llm/src/index.ts` L1074-1077 | **不兼容绑定分支（stored.cwd≠cwd 等）清绑定不关旧外部会话**——W8 的第二触发点：DSH 会话变更目录后下一条消息，旧 runtimeSessionId 成孤儿滞留 agent 会话列表。修复时应与 W8 的 definitive 路径两处一并 |
+| S4 | 低 | `catalog.test.mjs`、`skill-bridge.ts` L142-168 | goal_get 分支测试盲区：blockedReason/paused/complete 渲染、goals 服务缺失（ToolBridgeError→isError）、会话失效文案、maxGoalRounds-only 分支均无断言；新测试只覆盖 active 与空态 |
+| S5 | 低 | `service.ts` L638-651 | secretEnv 逐条顺序 `await credentials.resolve` 无 per-entry 超时，任一条慢拖住整个 connect/probe；改 `Promise.all` + 总超时可同时收敛 W13/W6 的部分面 |
+| S6 | 低 | `docs/acceptance-checklist.md` L216-223 | "建议执行顺序"八项止步 v0.1.6，未为 v0.1.7 新能力（context/goal_get、secretEnv、session/list 核对）增加执行项或交叉引用 L18-26 勾选清单；按顺序走查会漏做新能力验收 |
+| S7 | 低 | `client.test.mjs` +17 行 | 缺 secretEnvText 编辑清空 modes/probe、runtimeSettingsChanged 对 secretEnv 与 skills↔context、context→off 清除三组断言（skills→off 已测） |
+| S8 | 观察 | `agent-tool-bridge/src/index.ts` L450-462 | 客户端复用 in-flight 请求 id（协议违规）时第二个 tools/call 覆盖取消登记，第一个不可取消；finally 的 identity 检查防误删 ✓ |
+| S9 | 观察 | `skill-bridge.ts` L142-168 | formatGoal 收集 createdAt 但不渲染；`maxGoalRounds: N` 兜底分支实际不可达（契约必填），仅防御性代码。另经双重核对：无上限目标默认 maxGoalRounds=256，`rounds: X/Y` 恒可渲染 |
+| S10 | 信息 | `client.js` L1670-1673 | validateDraft 对 envText 双重解析（第二次作 parseSecretEnvText 参数），无害冗余 |
+
+### 四、正面确认（本轮验证成立）
+
+1. **门禁实跑全绿**：verify **110/110**（本模型实跑）；`compat:probe` dev 包 rc.3/cordis 4.2/zod 4.6.6/ACP SDK 2.15 断言通过且 dsh-goal/credentials 源码特征在 asar 内逐字命中；`smoke:capabilities` 真 SDK + 真桥端到端（goal_get 断言 objective/phase、断连重连后再附桥）。静态计数 110 由三方独立得出且分包吻合。
+2. **goal_get 与 DSH 契约双重吻合**：活体 `ctx.goals.get(agent)` 的 GoalView 字段与本仓 `formatGoal` 逐字段一致；`get` 对非 live agent 抛 GoalError，而桥经 `requireLiveAgent` 同步解析 live agent，无竞态窗口；scope 隔离保证不泄露子代理/其他会话的 goal；零写工具 + `readOnlyHint:true` 全表。
+3. **secretEnv 密钥不落面八重复验**：AgentView/configOf/两指纹仅引用名（sessionFingerprintOf 排序）；resolveSecretEnv 错误只含目标变量名；probe 失败错误链无值；envProvider 每 spawn 重解析与 credentials "per-call、不缓存" 契约吻合；轮换测试断言重连取到新值。
+4. **extraTools 继承全部安全层且防绕过**：`Omit<SkillsMcpServerOptions,'backend'|'extraTools'>` 杜绝调用方私注工具；注册校验名称/重复/readOnly，与 skills 工具重名即抛；超时/取消/并发上限/错误泛化一视同仁。
+5. **reconciliation 主分支正确且 cwd 歧义天然闭合**：resume 成功不调 list；CAPABILITY_UNSUPPORTED 与列表抛错均保绑定；`stored.cwd===cwd` 兼容门槛使"agent 按 cwd 过滤列表"不产生误判（列表 cwd 恒等于创建 cwd）。
+6. **历轮修复零回归**：V1/V2 机制本模型亲自确认（pump while+catch 内置、activeTurn 门控、draining、ensureConnection aborted 检查），dispo-verify 35 项逐一在位，G1/G2/V2/V6/V7/G4/M1c 等均有专属负路径测试锁定。
+7. **文档与产物一致性**：文档声明核对 10/10 一致（含"session/list 仅核对不导入"三处引文核实）；staged 哈希抽样 4/4 SAME；版本 0.1.7 全包/staged/release 断言一致；执行记录对"真实 DevEco session/list 未做实例级探测"诚实标注。
+8. **多处超出声明的加固**：skills_load 名 kebab-case 校验（吸收三审 G24）；reattach 时 mode/model/effort 完整重放；AsyncQueue 拒绝一次性语义注释；normalizeAgent 拒绝 secretEnv 覆盖 launch.env 同名（S1 之外的主路径正确）。
+9. **W10 完成核对**：Cordis `reflect.ts` L280-288 确认 `ctx.get('credentials', false)` 的第二参为 strict，false 允许非 ACTIVE provider——实际窗口极窄且 resolveSecretEnv 的 try/catch 使该窗口失败仍 fail-closed；改默认 strict 仅一行成本，维持五审 W10 的低评级。
+
+### 五、处置建议汇总（按顺序）
+
+1. **v0.1.7 封版前**：W1（transport 加 closed 标志并在 `await envProvider()` 后复查；dispose 等待在途 connecting 后关闭；envProvider 接入 signal——与 W13 一并）＋ W2（100 页触顶/畸形响应抛 `PROTOCOL_ERROR` 或返回 truncated，reconciliation 遇协议错误按非 definitive 保留绑定）＋ W3（三个 abort 点统一 `RUNTIME_SESSION_RELEASED` 并补两条取消路径测试）＋ W4（五处文档照 README L283 口径统一，顺手补 architecture L152 的 toolBridge 三档）＋ S1（同名比较按平台 casefold，与 W14 一并处理）。W5 可随封版 a11y 顺手修。
+2. **v0.1.8（只修不加）**：S2（stderrTail 遮蔽或文档化）；S3 与 W8 两处清绑定点一并修（清理时 best-effort close）；S4/S7（goal_get 分支与 client 测试补齐）；S5（并行+总超时）；S6（验收顺序清单补 v0.1.7 项）；W19 WARN + W15 版本字符串；**H4 八类低层扩展面真正纳入 compat-probe，或在文档把 H4 如实标注为部分固化**——这是 35 项核验中唯一未闭环的结构性项。
+3. **v0.2 前**：真实 DevEco `session/list` 实例级探测（执行记录已诚实标注未做）；把 W2 的畸形响应防护沉淀为 compat-probe 常驻断言；V27 真实 CLI 全能力 smoke 与最小 CI。
+4. 低优先 S8-S10 及五审 W6-W20 其余项择机处理。
+
+---
+
+## v0.1.7 五审/六审复审修正记录：DeepSeek V4.1 Flash 1214
+
+按用户“执行修理”确认处理两轮复审的封版前项，详见 [execution-record-v0.1.7.md](execution-record-v0.1.7.md) 第 8 节。
+
+- **已修复（W1）**：transport operation 代次 + envProvider AbortSignal，close 后 env resolve 不再 spawn；runtime dispose 共享 Promise、等待在途 connecting 并清理迟到连接；transport/runtime 竞态负路径测试已补。
+- **已修复（W2）**：session/list 对畸形响应、坏游标、重复游标、100 页截断抛 `PROTOCOL_ERROR` 并跨页去重；reconciliation 仅完整成功列表确认缺失才清绑定，错误保留；相应负路径测试已补。
+- **已修复（W3）**：resume/list 全部取消点统一 `RUNTIME_SESSION_RELEASED` 并补测试。
+- **已修复（S1/W14/W16）**：env 名称/标识符统一校验、casefold 冲突检查、指纹 canonical 排序与测试；`secretEnv` 覆盖 process.env 的保留名风险写入文档。
+- **已修复（W4/W5/W15/W11/W17/W19/W10）**：文档矛盾统一；新控件 label/aria 与 placeholder 本地化；桥默认版本 0.1.7；goal 输出 16k 截断；secretEnv 异常测试补充；compat probe 降级显式 WARN/`runtimeChecks: skipped`；credentials 改用 strict。
+- **仍开放（按 v0.1.8 只修不加 / v0.2）**：W6/W8/S3 的 list 取消超时与清绑定 best-effort 关闭旧会话、W9 Mock runtime 契约、W12 inputSchema 校验、W18 其余 i18n 边界、S2 stderr 遮蔽、S4/S7 部分测试、H4 八类低层扩展面完整探针、真实 DevEco `session/list` 实例级与 GUI/多模型回归；S8-S10 观察项。H4 仍按六审口径标注为部分固化。
+- **回归基线**：116 个测试（本次修正后 +6）；compat/smoke/staged 版本在最终验证中复核。
+
+*本节由 GLM-5.3 于 2026-12-17 出具。四个分域并行子审查（w-verify / dispo-verify / newcap-review / ui-docs-v17）的结论由本模型逐条复核合并；其中 W1/W2/W3/W11-W16/W19 的机制链与证据、V1/V2 修复机制、goals/credentials 活体契约、verify/compat:probe/smoke:capabilities 实跑为本模型亲自重验。五审 W 系列经本轮独立复核全部成立（两处表述修正已列入复核表），历轮处置 35 项声明核验 34 PASS + 1 PARTIAL。开发执行模型 DeepSeek V4.1 Flash 1214 对报告内容保留答复权；后续修复后请在本文件追加处置记录。*

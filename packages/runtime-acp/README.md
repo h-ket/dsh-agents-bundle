@@ -5,6 +5,7 @@ Agent Client Protocol runtime adapter for DSH Agents, built on `@agentclientprot
 Implemented:
 
 - stdio transport (lazy child spawn) and in-process transport for tests;
+- `StdioAcpTransport` accepts an optional async `envProvider` resolved on every process spawn (including reconnects), e.g. for DSH credential references; `spawnImpl` is an optional test seam;
 - ACP initialize, session/new, session/prompt;
 - partial translation of message/thought chunks, tool calls, plans, mode changes, usage/other updates (tool-call payload is a subset and is not projected to DSH tool cards yet);
 - `session/set_mode`, `session/cancel`;
@@ -14,6 +15,7 @@ Implemented:
 - reasoning levels from `configOptions` `category: "thought_level"` (DevEco's `effort` option), including `_meta.defaultEffort`;
 - `createSession({ model })` applies the advertised model config option before the first prompt;
 - `resumeSession(sessionId, options)`: prefers `session/resume`, falls back to `session/load`, reattaches `session/update` routing after reconnect, and applies requested mode/model/reasoning effort before use;
+- optional `listSessions({cwd?})`: calls ACP `session/list` only when the agent advertises `sessionCapabilities.list` (otherwise `CAPABILITY_UNSUPPORTED`), follows bounded cursor pagination and maps id/cwd/title/updatedAt; read-only reconciliation/diagnostics, no create/delete/fork;
 - `RuntimeSessionOptions.mcpServers` converted to ACP `McpServer` declarations (stdio/http/sse) and sent on both `session/new` and `session/resume`; resume no longer clears the session's MCP servers;
 - `mcpServers` gated by ACP `mcpCapabilities`: stdio is always sent; http/sse are sent only when the connected agent advertises the matching capability (the same filter is applied when reattaching after a reconnect);
 - ordered text/image `RuntimePromptInput.parts` mapped to ACP `text`/`image` content blocks; images are sent only when the agent advertises `promptCapabilities.image`, otherwise they become readable text placeholders.

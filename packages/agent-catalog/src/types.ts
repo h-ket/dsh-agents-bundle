@@ -21,6 +21,12 @@ export interface AgentLaunchDefinition {
   readonly args: readonly string[]
   readonly cwd?: string
   readonly env?: Readonly<Record<string, string>>
+  /**
+   * Secret environment variables as target-env-name -> DSH credential
+   * reference name. Values are resolved from ctx.credentials per process spawn
+   * and are never persisted here.
+   */
+  readonly secretEnv?: Readonly<Record<string, string>>
   readonly shell?: boolean
 }
 
@@ -51,11 +57,11 @@ export interface AgentDefinition {
   readonly metadata?: Readonly<Record<string, unknown>>
   readonly modelContextWindow?: number
   readonly discoverModels?: boolean
-  /** Optional per-session bridge exposing read-only DSH skills to the external agent. */
+  /** Optional per-session read-only bridge (skills or skills+goal context). */
   readonly toolBridge?: AgentToolBridgeMode
 }
 
-export type AgentToolBridgeMode = 'off' | 'skills'
+export type AgentToolBridgeMode = 'off' | 'skills' | 'context'
 
 export interface AgentToolBridgeHandle {
   readonly mcpServers: readonly RuntimeMcpServer[]
@@ -91,7 +97,15 @@ export interface AgentBackendContext {
   /** Optional DSH attachment-store resolver for image prompt content. */
   readonly resolveImage?: RuntimeLlmImageResolver
   /** Optional per-session tool bridge opener (skills MCP server). */
-  readonly openToolBridge?: (dshSessionId: string) => Promise<AgentToolBridgeHandle>
+  readonly openToolBridge?: (
+    dshSessionId: string,
+    mode?: Exclude<AgentToolBridgeMode, 'off'>,
+  ) => Promise<AgentToolBridgeHandle>
+  /** Resolve DSH credential references for one launch (values are never stored in AgentView). */
+  readonly resolveSecretEnv?: (
+    secretEnv: Readonly<Record<string, string>>,
+    signal?: AbortSignal,
+  ) => Promise<Readonly<Record<string, string>>>
 }
 
 /** One activated agent's runtime, adapter, and DSH provider routes. */
@@ -110,7 +124,11 @@ export interface ActiveAgentBackend {
 /** Protocol backend interface. ACP is the first implementation. */
 export interface AgentBackend {
   readonly protocol: string
-  probe(definition: AgentDefinition, signal: AbortSignal): Promise<AgentBackendProbeResult>
+  probe(
+    definition: AgentDefinition,
+    signal: AbortSignal,
+    context?: AgentBackendContext,
+  ): Promise<AgentBackendProbeResult>
   activate(definition: AgentDefinition, context: AgentBackendContext): Promise<ActiveAgentBackend>
 }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { agent, methods } from '@agentclientprotocol/sdk'
-import { startDshSkillsBridge } from 'dsh-agent-catalog'
+import { startDshReadOnlyBridge } from 'dsh-agent-catalog'
 import { AcpAgentRuntime, InProcessAcpTransport } from 'dsh-runtime-acp'
 
 const cwd = process.cwd()
@@ -29,6 +29,20 @@ const context = {
     }
     if (name === 'loader') return { *entries() {} }
     if (name === 'toolExecHosts') return { allowHostSwitch: false }
+    if (name === 'goals') {
+      return {
+        get: () => ({
+          id: 'smoke-goal',
+          revision: 2,
+          objective: 'Verify the single-Agent context bridge',
+          phase: 'active',
+          activation: 'armed',
+          roundsStarted: 1,
+          maxGoalRounds: 8,
+          updatedAt: 1_700_000_000_000,
+        }),
+      }
+    }
     return undefined
   },
 }
@@ -102,7 +116,7 @@ const app = agent({ name: 'smoke-acp' })
       })
       assert.equal(initialize.result.protocolVersion, '2025-11-25')
       const list = await mcpCall(server.url, { jsonrpc: '2.0', id: 2, method: 'tools/list' })
-      assert.deepEqual(list.result.tools.map((tool) => tool.name), ['skills_list', 'skills_load'])
+      assert.deepEqual(list.result.tools.map((tool) => tool.name), ['skills_list', 'skills_load', 'goal_get'])
       const catalog = await mcpCall(server.url, {
         jsonrpc: '2.0', id: 3, method: 'tools/call',
         params: { name: 'skills_list', arguments: {} },
@@ -113,6 +127,12 @@ const app = agent({ name: 'smoke-acp' })
         params: { name: 'skills_load', arguments: { name: 'smoke-skill' } },
       })
       assert.match(loaded.result.content[0].text, /SMOKE-SKILL-CONTENT/)
+      const goal = await mcpCall(server.url, {
+        jsonrpc: '2.0', id: 5, method: 'tools/call',
+        params: { name: 'goal_get', arguments: {} },
+      })
+      assert.match(goal.result.content[0].text, /Verify the single-Agent context bridge/)
+      assert.match(goal.result.content[0].text, /phase: active/)
       reply = text.includes('reconnect') ? 'RECONNECT-SKILL-SMOKE-OK' : 'SKILL-SMOKE-OK'
     }
     await request.client.notify(methods.client.session.update, {
@@ -127,7 +147,10 @@ const app = agent({ name: 'smoke-acp' })
   .onRequest(methods.agent.session.close, () => ({}))
   .onNotification(methods.agent.session.cancel, () => {})
 
-const bridge = await startDshSkillsBridge(context, 'smoke-session', { token: 'smoke-bridge-token' })
+const bridge = await startDshReadOnlyBridge(context, 'smoke-session', {
+  token: 'smoke-bridge-token',
+  includeGoal: true,
+})
 const runtime = new AcpAgentRuntime({
   id: 'smoke-acp',
   displayName: 'Smoke ACP Agent',
@@ -167,6 +190,7 @@ try {
     checks: [
       'DSH skills bridge exposes read-only tools through ACP session-scoped HTTP MCP',
       'skills_list and skills_load return session skills and content',
+      'goal_get returns the current DSH goal read-only',
       'image parts reach an image-capable ACP agent',
       'connection loss reconnects, resumes and re-attaches the MCP bridge',
     ],

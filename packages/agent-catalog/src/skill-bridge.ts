@@ -8,6 +8,7 @@ import {
   type SkillBridgeDefinition,
   type SkillBridgeSummary,
   type SkillsMcpServerOptions,
+  type ToolBridgeTool,
 } from 'dsh-agent-tool-bridge'
 import { resolveDshCwd } from './dsh-context.js'
 import type { AgentToolBridgeHandle } from './types.js'
@@ -50,6 +51,23 @@ interface DshAgentsServiceLike {
   get?(sessionId: unknown): DshAgentLike | undefined
 }
 
+interface DshGoalViewLike {
+  readonly id?: unknown
+  readonly revision?: unknown
+  readonly objective?: unknown
+  readonly phase?: unknown
+  readonly activation?: unknown
+  readonly roundsStarted?: unknown
+  readonly maxGoalRounds?: unknown
+  readonly createdAt?: unknown
+  readonly updatedAt?: unknown
+  readonly blockedReason?: { readonly code?: unknown; readonly message?: unknown } | undefined
+}
+
+interface DshGoalsServiceLike {
+  get?(agent: unknown): DshGoalViewLike | undefined
+}
+
 function summaryOf(skill: DshSkillLike): SkillBridgeSummary | undefined {
   if (skill.invocation?.modelInvocable !== true) return undefined
   if (typeof skill.name !== 'string' || typeof skill.description !== 'string') return undefined
@@ -81,11 +99,7 @@ function requireSkillsService(ctx: Context): DshSkillsServiceLike {
   return skills
 }
 
-async function skillLookupFor(
-  ctx: Context,
-  dshSessionId: string,
-  signal: AbortSignal,
-): Promise<Record<string, unknown>> {
+function requireLiveAgent(ctx: Context, dshSessionId: string): DshAgentLike {
   const agents = (ctx as unknown as {
     get(name: string, required?: boolean): unknown
   }).get('agents', false) as DshAgentsServiceLike | undefined
@@ -93,6 +107,15 @@ async function skillLookupFor(
   if (agent === undefined) {
     throw new ToolBridgeError('The DSH session is no longer active.')
   }
+  return agent
+}
+
+async function skillLookupFor(
+  ctx: Context,
+  dshSessionId: string,
+  signal: AbortSignal,
+): Promise<Record<string, unknown>> {
+  const agent = requireLiveAgent(ctx, dshSessionId)
   const workingDirectory = (ctx as unknown as {
     get(name: string, required?: boolean): unknown
   }).get('workingDirectory', false) as DshWorkingDirectoryLike | undefined
@@ -114,6 +137,69 @@ async function skillLookupFor(
     throw new ToolBridgeError('The DSH working directory is unavailable.')
   }
   return { cwd, signal, scope: agent }
+}
+
+const DEFAULT_MAX_GOAL_CHARS = 16_000
+
+function truncateGoal(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  let end = Math.max(0, maxChars)
+  if (end > 0 && end < text.length) {
+    const last = text.charCodeAt(end - 1)
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1
+  }
+  return `${text.slice(0, end)}\n… (goal truncated)`
+}
+
+function formatGoal(goal: DshGoalViewLike | undefined, maxChars: number): string {
+  if (goal === undefined) return 'No current DSH goal for this session.'
+  const lines: string[] = ['# DSH goal']
+  if (typeof goal.id === 'string' && goal.id.length > 0) lines.push(`id: ${goal.id}`)
+  if (typeof goal.revision === 'number' && Number.isFinite(goal.revision)) {
+    lines.push(`revision: ${goal.revision}`)
+  }
+  if (typeof goal.phase === 'string') lines.push(`phase: ${goal.phase}`)
+  if (typeof goal.activation === 'string') lines.push(`activation: ${goal.activation}`)
+  if (typeof goal.roundsStarted === 'number' && typeof goal.maxGoalRounds === 'number') {
+    lines.push(`rounds: ${goal.roundsStarted}/${goal.maxGoalRounds}`)
+  } else if (typeof goal.maxGoalRounds === 'number') {
+    lines.push(`maxGoalRounds: ${goal.maxGoalRounds}`)
+  }
+  if (goal.blockedReason !== undefined) {
+    const code = typeof goal.blockedReason.code === 'string' ? goal.blockedReason.code : 'blocked'
+    const message = typeof goal.blockedReason.message === 'string' ? goal.blockedReason.message : ''
+    lines.push(`blockedReason: ${code}${message.length > 0 ? ` — ${message}` : ''}`)
+  }
+  if (typeof goal.updatedAt === 'number' && Number.isFinite(goal.updatedAt)) {
+    lines.push(`updatedAt: ${new Date(goal.updatedAt).toISOString()}`)
+  }
+  if (typeof goal.objective === 'string') {
+    lines.push('', 'Objective:', goal.objective)
+  }
+  return truncateGoal(lines.join('\n'), maxChars)
+}
+
+function createGoalTool(ctx: Context, dshSessionId: string, maxChars: number): ToolBridgeTool {
+  return {
+    name: 'goal_get',
+    description: 'Read the current DeepSeek Harness (DSH) goal for this session: objective, phase, revision and round counters. Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    readOnly: true,
+    async invoke() {
+      const agent = requireLiveAgent(ctx, dshSessionId)
+      const goals = (ctx as unknown as {
+        get(name: string, required?: boolean): unknown
+      }).get('goals', false) as DshGoalsServiceLike | undefined
+      if (goals === undefined || typeof goals.get !== 'function') {
+        throw new ToolBridgeError('DSH goals service is unavailable.')
+      }
+      return { text: formatGoal(goals.get(agent), maxChars) }
+    },
+  }
 }
 
 /**
@@ -179,11 +265,24 @@ function excludedSkillsFor(ctx: Context): ReadonlySet<string> {
  * session/resume; every MCP request resolves the live DSH agent and skill
  * registry using the same scope/cwd/host rules as DSH's own skill tool.
  */
-export async function startDshSkillsBridge(
+export interface DshReadOnlyBridgeOptions extends Omit<SkillsMcpServerOptions, 'backend' | 'extraTools'> {
+  /** Include the read-only current-goal adapter alongside skills. */
+  readonly includeGoal?: boolean
+  /** Maximum rendered goal text length (surrogate-safe truncation). */
+  readonly maxGoalChars?: number
+}
+
+/**
+ * Start a read-only DSH context bridge for one session. Skills are always
+ * included; `includeGoal` adds a read-only current-goal view. No mutating or
+ * host execution tools are registered.
+ */
+export async function startDshReadOnlyBridge(
   ctx: Context,
   dshSessionId: string,
-  options: Omit<SkillsMcpServerOptions, 'backend'> = {},
+  options: DshReadOnlyBridgeOptions = {},
 ): Promise<AgentToolBridgeHandle> {
+  const { includeGoal = false, maxGoalChars = DEFAULT_MAX_GOAL_CHARS, ...serverOptions } = options
   const backend: SkillBridgeBackend = {
     async list(signal) {
       const skills = requireSkillsService(ctx)
@@ -224,13 +323,25 @@ export async function startDshSkillsBridge(
     },
   }
   const running = await startSkillsMcpServer({
-    ...options,
+    ...serverOptions,
     backend,
-    serverName: options.serverName ?? 'dsh',
+    serverName: serverOptions.serverName ?? 'dsh',
+    ...(includeGoal ? { extraTools: [createGoalTool(ctx, dshSessionId, maxGoalChars)] } : {}),
   })
   const server: RuntimeMcpServer = running.server
   return {
     mcpServers: [server],
     close: running.close,
   }
+}
+
+/**
+ * Backward-compatible skills-only entry point (v0.1.5 API).
+ */
+export async function startDshSkillsBridge(
+  ctx: Context,
+  dshSessionId: string,
+  options: Omit<SkillsMcpServerOptions, 'backend' | 'extraTools'> = {},
+): Promise<AgentToolBridgeHandle> {
+  return startDshReadOnlyBridge(ctx, dshSessionId, options)
 }

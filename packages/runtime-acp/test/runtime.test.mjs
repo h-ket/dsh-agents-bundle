@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import { agent, methods } from '@agentclientprotocol/sdk'
-import { AcpAgentRuntime, InProcessAcpTransport } from '../dist/index.js'
+import { AcpAgentRuntime, InProcessAcpTransport, StdioAcpTransport } from '../dist/index.js'
 
 const cwd = process.cwd()
 
@@ -11,7 +13,15 @@ async function collectPrompt(runtime, sessionId, text) {
   return events
 }
 
-function createFakeAgent({ resume = true, load = true, image = true, mcp = true, effort = true } = {}) {
+function createFakeAgent({
+  resume = true,
+  load = true,
+  image = true,
+  mcp = true,
+  effort = true,
+  list = true,
+  listBehavior,
+} = {}) {
   const state = {
     mode: 'build',
     model: 'model-a',
@@ -22,6 +32,7 @@ function createFakeAgent({ resume = true, load = true, image = true, mcp = true,
     lastPrompt: undefined,
     lastNewSession: undefined,
     lastResume: undefined,
+    listRequests: [],
   }
   const configOptions = [
     {
@@ -76,7 +87,14 @@ function createFakeAgent({ resume = true, load = true, image = true, mcp = true,
         loadSession: load,
         promptCapabilities: { image },
         mcpCapabilities: { http: mcp, sse: mcp },
-        ...(resume ? { sessionCapabilities: { resume: {} } } : {}),
+        ...(resume || list
+          ? {
+              sessionCapabilities: {
+                ...(resume ? { resume: {} } : {}),
+                ...(list ? { list: {} } : {}),
+              },
+            }
+          : {}),
       },
       agentInfo: { name: 'Fake ACP Agent', version: '0.1.0' },
       authMethods: [],
@@ -106,6 +124,28 @@ function createFakeAgent({ resume = true, load = true, image = true, mcp = true,
           ],
         },
         configOptions: syncOptions(),
+      }
+    })
+    .onRequest(methods.agent.session.list, (context) => {
+      state.listRequests.push(context.params)
+      if (listBehavior !== undefined) return listBehavior(context)
+      if (context.params.cursor === 'page-2') {
+        return {
+          sessions: [{
+            sessionId: 'fake-session-2',
+            cwd,
+            title: 'Second fake',
+            updatedAt: '2026-12-17T00:00:00.000Z',
+          }],
+        }
+      }
+      return {
+        sessions: [{
+          sessionId: 'fake-session-1',
+          cwd,
+          title: 'First fake',
+        }],
+        nextCursor: 'page-2',
       }
     })
     .onRequest(methods.agent.session.load, () => ({
@@ -359,6 +399,223 @@ test('negotiates heterogeneous capability profiles without DevEco-specific assum
       await runtime.dispose()
     }
   }
+})
+
+test('stdio transport resolves envProvider for every spawn including reconnects', async () => {
+  let calls = 0
+  let secret = 'first-secret'
+  const spawnCalls = []
+  const transport = new StdioAcpTransport({
+    command: 'fake-cli',
+    args: ['acp'],
+    env: { PLAIN_FLAG: 'plain' },
+    envProvider: async () => {
+      calls += 1
+      return { TEST_SECRET_TOKEN: secret }
+    },
+    spawnImpl: (command, args, options) => {
+      spawnCalls.push({ command, args, env: options.env })
+      const child = new EventEmitter()
+      child.stdin = new PassThrough()
+      child.stdout = new PassThrough()
+      child.stderr = new PassThrough()
+      child.exitCode = 0
+      child.signalCode = null
+      child.pid = 4242
+      child.kill = () => true
+      return child
+    },
+  })
+  const client = {
+    connect() {
+      return { closed: new Promise(() => {}), close() {} }
+    },
+  }
+  try {
+    await transport.connect(client)
+    assert.equal(calls, 1)
+    assert.equal(spawnCalls.length, 1)
+    assert.equal(spawnCalls[0].command, 'fake-cli')
+    assert.deepEqual(spawnCalls[0].args, ['acp'])
+    assert.equal(spawnCalls[0].env.TEST_SECRET_TOKEN, 'first-secret')
+    assert.equal(spawnCalls[0].env.PLAIN_FLAG, 'plain')
+    await transport.close()
+    secret = 'rotated-secret'
+    await transport.connect(client)
+    assert.equal(calls, 2)
+    assert.equal(spawnCalls.length, 2)
+    assert.equal(spawnCalls[1].env.TEST_SECRET_TOKEN, 'rotated-secret')
+  } finally {
+    await transport.close()
+  }
+})
+
+test('lists ACP sessions with pagination when session/list is advertised', async () => {
+  const fake = createFakeAgent()
+  const runtime = new AcpAgentRuntime({
+    id: 'fake-acp-list', displayName: 'Fake ACP List', transport: new InProcessAcpTransport(fake.app),
+  })
+  try {
+    const listed = await runtime.listSessions({ cwd })
+    assert.deepEqual(listed, [
+      { id: 'fake-session-1', cwd, title: 'First fake' },
+      { id: 'fake-session-2', cwd, title: 'Second fake', updatedAt: '2026-12-17T00:00:00.000Z' },
+    ])
+    assert.deepEqual(fake.state.listRequests, [
+      { cwd },
+      { cwd, cursor: 'page-2' },
+    ])
+  } finally {
+    await runtime.dispose()
+  }
+
+  const withoutList = createFakeAgent({ resume: false, load: false, list: false })
+  const unsupported = new AcpAgentRuntime({
+    id: 'fake-acp-no-list', displayName: 'Fake ACP No List',
+    transport: new InProcessAcpTransport(withoutList.app),
+  })
+  try {
+    await assert.rejects(
+      () => unsupported.listSessions(),
+      (error) => error.code === 'CAPABILITY_UNSUPPORTED',
+    )
+  } finally {
+    await unsupported.dispose()
+  }
+})
+
+test('session/list rejects malformed responses, bad cursors, repeated cursors and page-limit truncation', async () => {
+  let infiniteCounter = 0
+  const cases = [
+    {
+      name: 'malformed-sessions',
+      behavior: () => ({ sessions: null, nextCursor: 123 }),
+      pattern: /malformed response/,
+      expectedRequests: 1,
+    },
+    {
+      name: 'malformed-entry',
+      behavior: () => ({ sessions: [{ sessionId: 42, cwd: 'relative' }] }),
+      pattern: /malformed session entry/,
+      expectedRequests: 1,
+    },
+    {
+      name: 'bad-cursor',
+      behavior: () => ({ sessions: [], nextCursor: 123 }),
+      pattern: /malformed cursor/,
+      expectedRequests: 1,
+    },
+    {
+      name: 'repeated-cursor',
+      behavior: () => ({ sessions: [], nextCursor: 'same' }),
+      pattern: /repeated cursor/,
+      expectedRequests: 2,
+    },
+    {
+      name: 'infinite-cursor',
+      behavior: () => {
+        infiniteCounter += 1
+        return { sessions: [], nextCursor: `cursor-${infiniteCounter}` }
+      },
+      pattern: /maximum page limit/,
+      expectedRequests: 100,
+    },
+  ]
+  for (const testCase of cases) {
+    const fake = createFakeAgent({ listBehavior: testCase.behavior })
+    const runtime = new AcpAgentRuntime({
+      id: `list-invalid-${testCase.name}`,
+      displayName: 'Invalid List ACP',
+      transport: new InProcessAcpTransport(fake.app),
+    })
+    try {
+      await assert.rejects(
+        () => runtime.listSessions({ cwd }),
+        (error) => error.code === 'PROTOCOL_ERROR' && testCase.pattern.test(error.message),
+      )
+      assert.equal(fake.state.listRequests.length, testCase.expectedRequests)
+    } finally {
+      await runtime.dispose()
+    }
+  }
+})
+
+test('session/list deduplicates ids across pages while preserving first-seen order', async () => {
+  const fake = createFakeAgent({
+    listBehavior: (context) => context.params.cursor === undefined
+      ? { sessions: [{ sessionId: 'same', cwd, title: 'first' }], nextCursor: 'next' }
+      : { sessions: [{ sessionId: 'same', cwd, title: 'duplicate' }, { sessionId: 'second', cwd }] },
+  })
+  const runtime = new AcpAgentRuntime({
+    id: 'list-dedupe', displayName: 'List Dedupe', transport: new InProcessAcpTransport(fake.app),
+  })
+  try {
+    assert.deepEqual(await runtime.listSessions(), [
+      { id: 'same', cwd, title: 'first' },
+      { id: 'second', cwd },
+    ])
+  } finally {
+    await runtime.dispose()
+  }
+})
+
+test('transport close during env resolution aborts the provider and never spawns', async () => {
+  let release
+  let seenSignal
+  let spawnCount = 0
+  const gate = new Promise((resolve) => { release = resolve })
+  const transport = new StdioAcpTransport({
+    command: 'fake-cli',
+    envProvider: async (signal) => {
+      seenSignal = signal
+      await gate
+      return { SECRET_TOKEN: 'must-not-spawn' }
+    },
+    spawnImpl: () => {
+      spawnCount += 1
+      throw new Error('should not spawn after close')
+    },
+  })
+  const client = { connect: () => ({ closed: new Promise(() => {}), close() {} }) }
+  const connecting = transport.connect(client)
+  assert.ok(seenSignal instanceof AbortSignal)
+  await transport.close()
+  assert.equal(seenSignal.aborted, true)
+  release()
+  await assert.rejects(connecting, /closed while connecting/)
+  assert.equal(spawnCount, 0)
+})
+
+test('runtime dispose during pending env resolution leaves no child and rejects createSession', async () => {
+  let enteredResolve
+  let release
+  let spawnCount = 0
+  const entered = new Promise((resolve) => { enteredResolve = resolve })
+  const gate = new Promise((resolve) => { release = resolve })
+  const transport = new StdioAcpTransport({
+    command: 'fake-cli',
+    envProvider: async () => {
+      enteredResolve()
+      await gate
+      return { SECRET_TOKEN: 'must-not-spawn' }
+    },
+    spawnImpl: () => {
+      spawnCount += 1
+      throw new Error('should not spawn after dispose')
+    },
+  })
+  const runtime = new AcpAgentRuntime({
+    id: 'dispose-race', displayName: 'Dispose Race', transport,
+  })
+  const creating = runtime.createSession({ cwd }).then(() => undefined, (error) => error)
+  await entered
+  const disposing = runtime.dispose()
+  release()
+  const error = await creating
+  await disposing
+  assert.ok(error)
+  assert.equal(spawnCount, 0)
+  assert.equal((await runtime.health()).status, 'unavailable')
 })
 
 test('bridges ACP permission requests through respondPermission', async () => {
