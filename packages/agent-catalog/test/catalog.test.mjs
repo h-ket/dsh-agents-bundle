@@ -7,6 +7,7 @@ import AgentCatalog, {
   canResolveDshImage,
   resolveDshImage,
   resolveDshPermission,
+  startDshSkillsBridge,
 } from '../dist/index.js'
 
 class FakeAgents extends Service {
@@ -245,6 +246,144 @@ test('fails closed when approval is unavailable and no reject option is offered'
   assert.equal(option, undefined)
 })
 
+test('exposes toolBridge in the Agent view and validates its values', async () => {
+  const env = await setup({ customAgents: [customAgent({ toolBridge: 'skills' })] })
+  try {
+    const agents = await env.ctx.agentCatalog.list()
+    assert.equal(agents[0]?.toolBridge, 'skills')
+    await assert.rejects(
+      () => env.ctx.agentCatalog.save(customAgent({ id: 'bad-bridge', name: 'Bad Bridge', toolBridge: 'write' }), new AbortController().signal),
+      (error) => error instanceof Error && /toolBridge/.test(error.message),
+    )
+  } finally {
+    await env.dispose()
+  }
+})
+
+test('bridges model-invocable DSH skills over a session-scoped MCP endpoint', async () => {
+  const agent = { session: { id: 'session-dsh' } }
+  const lookups = []
+  const context = {
+    get(name) {
+      if (name === 'agents') {
+        return {
+          get(id) {
+            assert.equal(String(id), 'dsh-session')
+            return agent
+          },
+        }
+      }
+      if (name === 'workingDirectory') {
+        return {
+          host: () => undefined,
+          async ensure(scope, signal) {
+            assert.equal(scope, agent)
+            assert.ok(signal instanceof AbortSignal)
+            return '/workspace/project'
+          },
+        }
+      }
+      if (name === 'skills') {
+        return {
+          async list(options) {
+            lookups.push('list')
+            assert.equal(options.scope, agent)
+            assert.equal(options.cwd, '/workspace/project')
+            assert.equal(options.host, undefined)
+            return [
+              {
+                name: 'alpha-skill',
+                description: 'Alpha skill',
+                whenToUse: 'When probing the bridge',
+                source: 'project-dsh',
+                provider: 'filesystem',
+                invocation: { modelInvocable: true, userInvocable: true },
+                content: 'Follow the alpha instructions.',
+              },
+              {
+                name: 'user-only-skill',
+                description: 'User-only skill',
+                invocation: { modelInvocable: false, userInvocable: true },
+                content: 'Not for models',
+              },
+            ]
+          },
+          async snapshot(options) {
+            lookups.push('snapshot')
+            const skills = await this.list(options)
+            return { skills, complete: false }
+          },
+          async get(name, options) {
+            lookups.push(`get:${name}`)
+            assert.equal(options.scope, agent)
+            return [
+              {
+                name: 'alpha-skill',
+                description: 'Alpha skill',
+                invocation: { modelInvocable: true, userInvocable: true },
+                content: 'Follow the alpha instructions.',
+              },
+              {
+                name: 'user-only-skill',
+                description: 'User-only skill',
+                invocation: { modelInvocable: false, userInvocable: true },
+                content: 'Not for models',
+              },
+            ].find((skill) => skill.name === name)
+          },
+        }
+      }
+      return undefined
+    },
+  }
+  const handle = await startDshSkillsBridge(context, 'dsh-session', { token: 'catalog-token' })
+  try {
+    assert.equal(handle.mcpServers.length, 1)
+    const server = handle.mcpServers[0]
+    assert.equal(server.name, 'dsh')
+    assert.equal(server.type, 'http')
+    assert.match(server.url, /\/mcp\/catalog-token$/)
+    const call = async (body) => {
+      const response = await fetch(server.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      return response.json()
+    }
+    const catalog = await call({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'skills_list', arguments: {} },
+    })
+    assert.match(catalog.result.content[0].text, /alpha-skill/)
+    assert.doesNotMatch(catalog.result.content[0].text, /user-only-skill/)
+    assert.match(catalog.result.content[0].text, /skill discovery was incomplete/)
+    assert.equal(catalog.result.isError, false)
+
+    const loaded = await call({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'skills_load', arguments: { name: 'alpha-skill' } },
+    })
+    assert.match(loaded.result.content[0].text, /Follow the alpha instructions\./)
+    assert.equal(loaded.result.isError, false)
+
+    const hidden = await call({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'skills_load', arguments: { name: 'user-only-skill' } },
+    })
+    assert.equal(hidden.result.isError, true)
+    assert.deepEqual(lookups, ['snapshot', 'list', 'get:alpha-skill', 'get:user-only-skill'])
+  } finally {
+    await handle.close()
+  }
+})
+
 test('exposes an owner-only browser RPC channel', async () => {
   const env = await setup({ customAgents: [customAgent()] })
   try {
@@ -375,6 +514,49 @@ test('saves and removes custom agents through configEditor', async () => {
     assert.deepEqual(env.ctx.configEditor.current.customAgents, [])
     assert.equal(env.ctx.agentRuntimes.get('custom-save'), undefined)
     assert.deepEqual(env.ctx.llm.listProviders(), [{ id: 'native', name: 'Native Sentinel' }])
+  } finally {
+    await env.dispose()
+  }
+})
+
+test('serializes concurrent config writes without losing Agent definitions', async () => {
+  const env = await setup({})
+  try {
+    env.catalogFiber.entry = { id: 'agent-catalog' }
+    const editor = env.ctx.configEditor
+    let tail = Promise.resolve()
+    editor.edit = (entry, change) => {
+      const run = tail.then(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        const next = change(structuredClone(editor.current))
+        editor.current = next
+        editor.edits.push({ entry, next })
+      })
+      tail = run.then(() => undefined, () => undefined)
+      return run
+    }
+    const raceA = customAgent({
+      id: 'race-a',
+      name: 'Race A',
+      modes: [{ id: 'default', label: 'Default', providerId: 'race-a-default' }],
+    })
+    const raceB = customAgent({
+      id: 'race-b',
+      name: 'Race B',
+      modes: [{ id: 'default', label: 'Default', providerId: 'race-b-default' }],
+    })
+    const signal = new AbortController().signal
+    await Promise.all([
+      env.ctx.agentCatalog.save(raceA, signal),
+      env.ctx.agentCatalog.save(raceB, signal),
+    ])
+    await env.ctx.agentCatalog.idle()
+    const storedIds = editor.current.customAgents.map((entry) => entry.id)
+    assert.ok(storedIds.includes('race-a'))
+    assert.ok(storedIds.includes('race-b'))
+    const listedIds = (await env.ctx.agentCatalog.list()).map((agent) => agent.id)
+    assert.ok(listedIds.includes('race-a'))
+    assert.ok(listedIds.includes('race-b'))
   } finally {
     await env.dispose()
   }

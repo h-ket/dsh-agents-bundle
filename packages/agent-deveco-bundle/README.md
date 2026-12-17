@@ -6,7 +6,7 @@ Development-only standalone DevEco Code agent bundle for DSH Agents. Default rel
 
 ## Install for development (`--split`)
 
-1. Run `node scripts/stage-local-bundle.mjs --split`.
+1. Run `node scripts/workspace.mjs build`, then `node scripts/stage-local-bundle.mjs --split` (staging now rejects missing or stale build output).
 2. Install and enable `dsh-agents-bundle` from `<repo>/dist/local/dsh-agents-bundle`.
 3. In DSH Plugins add this package's local directory:
    - source/staged bundle path: `<repo>/dist/local/dsh-agent-deveco-bundle`

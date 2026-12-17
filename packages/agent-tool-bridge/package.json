@@ -1,0 +1,31 @@
+{
+  "name": "dsh-agent-tool-bridge",
+  "version": "0.1.5",
+  "description": "Per-session HTTP MCP bridges exposing read-only DSH skills to external agents.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test --test-isolation=none test/bridge.test.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "license": "MIT",
+  "engines": {
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0",
+    "node": ">=24.0.0"
+  },
+  "dependencies": {
+    "dsh-agent-runtime": "workspace:*"
+  }
+}

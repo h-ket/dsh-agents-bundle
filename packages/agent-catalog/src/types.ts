@@ -1,5 +1,5 @@
 import type { LlmAdapter } from '@deepseek-ai/dsh-llm'
-import type { AgentRuntime, RuntimeCapability } from 'dsh-agent-runtime'
+import type { AgentRuntime, RuntimeCapability, RuntimeMcpServer } from 'dsh-agent-runtime'
 import type {
   RuntimeLlmModel,
   RuntimeLlmPermissionContext,
@@ -51,6 +51,15 @@ export interface AgentDefinition {
   readonly metadata?: Readonly<Record<string, unknown>>
   readonly modelContextWindow?: number
   readonly discoverModels?: boolean
+  /** Optional per-session bridge exposing read-only DSH skills to the external agent. */
+  readonly toolBridge?: AgentToolBridgeMode
+}
+
+export type AgentToolBridgeMode = 'off' | 'skills'
+
+export interface AgentToolBridgeHandle {
+  readonly mcpServers: readonly RuntimeMcpServer[]
+  close(): Promise<void>
 }
 
 /** A plugin-contributed Agent definition. */
@@ -81,6 +90,8 @@ export interface AgentBackendContext {
   readonly sessionBindings?: RuntimeLlmSessionBindingStore
   /** Optional DSH attachment-store resolver for image prompt content. */
   readonly resolveImage?: RuntimeLlmImageResolver
+  /** Optional per-session tool bridge opener (skills MCP server). */
+  readonly openToolBridge?: (dshSessionId: string) => Promise<AgentToolBridgeHandle>
 }
 
 /** One activated agent's runtime, adapter, and DSH provider routes. */
@@ -130,6 +141,7 @@ export interface AgentView {
   readonly metadata?: Readonly<Record<string, unknown>>
   readonly contextWindow?: number
   readonly discoverModels?: boolean
+  readonly toolBridge?: AgentToolBridgeMode
   /** True when a registered package default can replace local edits. */
   readonly canResetToDefault?: boolean
 }

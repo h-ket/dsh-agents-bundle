@@ -5,7 +5,13 @@ import { AcpAgentRuntime, InProcessAcpTransport } from '../dist/index.js'
 
 const cwd = process.cwd()
 
-function createFakeAgent({ resume = true, load = true, image = true } = {}) {
+async function collectPrompt(runtime, sessionId, text) {
+  const events = []
+  for await (const event of runtime.prompt(sessionId, { text })) events.push(event)
+  return events
+}
+
+function createFakeAgent({ resume = true, load = true, image = true, mcp = true } = {}) {
   const state = {
     mode: 'build',
     model: 'model-a',
@@ -14,6 +20,8 @@ function createFakeAgent({ resume = true, load = true, image = true } = {}) {
     permissionOutcome: undefined,
     releaseWait: undefined,
     lastPrompt: undefined,
+    lastNewSession: undefined,
+    lastResume: undefined,
   }
   const configOptions = [
     {
@@ -67,32 +75,39 @@ function createFakeAgent({ resume = true, load = true, image = true } = {}) {
       agentCapabilities: {
         loadSession: load,
         promptCapabilities: { image },
+        mcpCapabilities: { http: mcp, sse: mcp },
         ...(resume ? { sessionCapabilities: { resume: {} } } : {}),
       },
       agentInfo: { name: 'Fake ACP Agent', version: '0.1.0' },
       authMethods: [],
     }))
-    .onRequest(methods.agent.session.new, () => ({
-      sessionId: 'fake-session-1',
-      modes: {
-        currentModeId: state.mode,
-        availableModes: [
-          { id: 'build', name: 'Build', description: 'Build and verify' },
-          { id: 'plan', name: 'Plan', description: 'Plan without edits' },
-        ],
-      },
-      configOptions: syncOptions(),
-    }))
-    .onRequest(methods.agent.session.resume, () => ({
-      modes: {
-        currentModeId: state.mode,
-        availableModes: [
-          { id: 'build', name: 'Build', description: 'Build and verify' },
-          { id: 'plan', name: 'Plan', description: 'Plan without edits' },
-        ],
-      },
-      configOptions: syncOptions(),
-    }))
+    .onRequest(methods.agent.session.new, (context) => {
+      state.lastNewSession = context.params
+      return {
+        sessionId: 'fake-session-1',
+        modes: {
+          currentModeId: state.mode,
+          availableModes: [
+            { id: 'build', name: 'Build', description: 'Build and verify' },
+            { id: 'plan', name: 'Plan', description: 'Plan without edits' },
+          ],
+        },
+        configOptions: syncOptions(),
+      }
+    })
+    .onRequest(methods.agent.session.resume, (context) => {
+      state.lastResume = context.params
+      return {
+        modes: {
+          currentModeId: state.mode,
+          availableModes: [
+            { id: 'build', name: 'Build', description: 'Build and verify' },
+            { id: 'plan', name: 'Plan', description: 'Plan without edits' },
+          ],
+        },
+        configOptions: syncOptions(),
+      }
+    })
     .onRequest(methods.agent.session.load, () => ({
       modes: {
         currentModeId: state.mode,
@@ -121,6 +136,10 @@ function createFakeAgent({ resume = true, load = true, image = true } = {}) {
         .filter((block) => block.type === 'text')
         .map((block) => block.text)
         .join('')
+
+      if (text.includes('fail')) {
+        throw new Error('fake prompt failure')
+      }
 
       if (text.includes('wait')) {
         await new Promise((resolve) => {
@@ -376,6 +395,165 @@ test('resumes an ACP session after reconnecting and applies requested options', 
   }
   assert.equal(events.find((event) => event.type === 'text/delta')?.text, 'hello from fake ACP')
   await second.dispose()
+})
+
+test('passes session-scoped mcpServers to session/new and session/resume', async () => {
+  const fake = createFakeAgent()
+  const first = new AcpAgentRuntime({
+    id: 'fake-acp-mcp',
+    displayName: 'Fake ACP MCP',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  const mcpServers = [
+    {
+      type: 'http',
+      name: 'dsh',
+      url: 'http://127.0.0.1:4321/mcp/probe-token',
+      headers: { 'X-Probe': '1' },
+    },
+    {
+      type: 'stdio',
+      name: 'local',
+      command: process.execPath,
+      args: ['server.mjs'],
+      env: { PROBE: 'yes' },
+    },
+  ]
+  const created = await first.createSession({ cwd, mcpServers })
+  assert.deepEqual(fake.state.lastNewSession.mcpServers, [
+    {
+      type: 'http',
+      name: 'dsh',
+      url: 'http://127.0.0.1:4321/mcp/probe-token',
+      headers: [{ name: 'X-Probe', value: '1' }],
+    },
+    {
+      name: 'local',
+      command: process.execPath,
+      args: ['server.mjs'],
+      env: [{ name: 'PROBE', value: 'yes' }],
+    },
+  ])
+  await first.dispose()
+
+  const second = new AcpAgentRuntime({
+    id: 'fake-acp-mcp',
+    displayName: 'Fake ACP MCP',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  await second.resumeSession(created.id, { cwd, mcpServers })
+  assert.deepEqual(fake.state.lastResume.mcpServers, [
+    {
+      type: 'http',
+      name: 'dsh',
+      url: 'http://127.0.0.1:4321/mcp/probe-token',
+      headers: [{ name: 'X-Probe', value: '1' }],
+    },
+    {
+      name: 'local',
+      command: process.execPath,
+      args: ['server.mjs'],
+      env: [{ name: 'PROBE', value: 'yes' }],
+    },
+  ])
+  await second.dispose()
+})
+
+test('omits http and sse MCP servers the ACP agent does not advertise', async () => {
+  const fake = createFakeAgent({ mcp: false })
+  const runtime = new AcpAgentRuntime({
+    id: 'fake-acp-mcp-gated',
+    displayName: 'Fake ACP MCP Gated',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  await runtime.createSession({
+    cwd,
+    mcpServers: [
+      { type: 'http', name: 'remote-http', url: 'http://127.0.0.1:1/mcp/http' },
+      { type: 'sse', name: 'remote-sse', url: 'http://127.0.0.1:1/mcp/sse' },
+      { name: 'local', command: process.execPath, args: ['server.mjs'] },
+    ],
+  })
+  assert.deepEqual(fake.state.lastNewSession.mcpServers, [{
+    name: 'local',
+    command: process.execPath,
+    args: ['server.mjs'],
+    env: [],
+  }])
+  await runtime.dispose()
+})
+
+test('keeps pumping events after a prompt-level ACP error', async () => {
+  const fake = createFakeAgent()
+  const runtime = new AcpAgentRuntime({
+    id: 'fake-acp-recover',
+    displayName: 'Fake ACP Recover',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  const session = await runtime.createSession({ cwd })
+  const first = []
+  for await (const event of runtime.prompt(session.id, { text: 'fail this turn' })) {
+    first.push(event)
+  }
+  assert.ok(first.some((event) => event.type === 'error'))
+  assert.equal(first.at(-1)?.type, 'turn/end')
+  assert.equal(first.at(-1)?.stopReason, 'error')
+
+  const second = await collectPrompt(runtime, session.id, 'recover once')
+  assert.ok(second.some((event) => event.type === 'text/delta' && event.text === 'hello from fake ACP'))
+  assert.equal(second.at(-1)?.type, 'turn/end')
+  assert.equal(second.at(-1)?.stopReason, 'end_turn')
+
+  const third = await collectPrompt(runtime, session.id, 'recover twice')
+  assert.ok(third.some((event) => event.type === 'text/delta' && event.text === 'hello from fake ACP'))
+  assert.equal(third.at(-1)?.type, 'turn/end')
+  await runtime.dispose()
+})
+
+test('drains abandoned turn residue before the next prompt', async () => {
+  const fake = createFakeAgent()
+  const runtime = new AcpAgentRuntime({
+    id: 'fake-acp-drain',
+    displayName: 'Fake ACP Drain',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  const session = await runtime.createSession({ cwd })
+  const iterator = runtime.prompt(session.id, { text: 'wait for cancellation' })[Symbol.asyncIterator]()
+  const started = await iterator.next()
+  assert.equal(started.value?.type, 'turn/start')
+  await runtime.cancel(session.id)
+  await iterator.return()
+
+  const events = await collectPrompt(runtime, session.id, 'next message after cancel')
+  assert.ok(events.some((event) => event.type === 'text/delta' && event.text === 'hello from fake ACP'))
+  assert.equal(events.at(-1)?.type, 'turn/end')
+  assert.equal(events.at(-1)?.stopReason, 'end_turn')
+  await runtime.dispose()
+})
+
+test('reconnects and reattaches sessions after the ACP connection dies', async () => {
+  const fake = createFakeAgent()
+  const runtime = new AcpAgentRuntime({
+    id: 'fake-acp-reconnect',
+    displayName: 'Fake ACP Reconnect',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  const session = await runtime.createSession({
+    cwd,
+    mcpServers: [{ type: 'http', name: 'dsh', url: 'http://127.0.0.1:1/mcp/token' }],
+  })
+  runtime.connection.close()
+  assert.equal((await runtime.health()).status, 'unavailable')
+
+  const events = await collectPrompt(runtime, session.id, 'hello after connection loss')
+  assert.ok(events.some((event) => event.type === 'text/delta' && event.text === 'hello from fake ACP'))
+  assert.equal(events.at(-1)?.type, 'turn/end')
+  assert.equal(events.at(-1)?.stopReason, 'end_turn')
+  assert.deepEqual(fake.state.lastResume.mcpServers, [
+    { type: 'http', name: 'dsh', url: 'http://127.0.0.1:1/mcp/token', headers: [] },
+  ])
+  assert.equal((await runtime.health()).status, 'ok')
+  await runtime.dispose()
 })
 
 test('falls back to session/load when resume is not advertised', async () => {

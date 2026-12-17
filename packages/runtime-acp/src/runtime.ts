@@ -7,6 +7,7 @@ import {
   type ClientApp,
   type ClientConnection,
   type InitializeResponse,
+  type McpServer,
   type SessionConfigOption,
   type SessionConfigSelectOption,
   type SessionModeState,
@@ -20,6 +21,7 @@ import {
   type RuntimeEvent,
   type RuntimeHealth,
   type RuntimeModel,
+  type RuntimeMcpServer,
   type RuntimeMode,
   type RuntimeReasoning,
   type RuntimePermissionOption,
@@ -43,7 +45,7 @@ export interface AcpRuntimeOptions {
 }
 
 interface AcpSessionState {
-  readonly active: ActiveSession
+  active: ActiveSession
   session: RuntimeSession
   configOptions: readonly SessionConfigOption[]
   readonly queue: AsyncEventQueue<RuntimeEvent>
@@ -51,6 +53,13 @@ interface AcpSessionState {
     readonly resolve: (optionId: string | undefined) => void
     readonly options: ReadonlySet<string>
   }>
+  readonly mcpServers: readonly RuntimeMcpServer[]
+  turnSerial: number
+  activeTurn: number | undefined
+  attached: boolean
+  attaching?: Promise<void>
+  draining?: Promise<void>
+  resolveDraining?: () => void
   busy: boolean
   pump: Promise<void> | undefined
 }
@@ -83,6 +92,11 @@ class AsyncEventQueue<T> implements AsyncIterable<T> {
     if (item !== undefined) return Promise.resolve({ value: item, done: false })
     if (this.closed) return Promise.resolve({ value: undefined, done: true })
     return new Promise((resolve) => this.waiters.push(resolve))
+  }
+
+  /** Discard queued events belonging to an abandoned/previous turn. */
+  drain(): void {
+    this.items.length = 0
   }
 
   [Symbol.asyncIterator](): AsyncIterator<T> {
@@ -166,6 +180,46 @@ function agentSupportsPromptImages(initialized: InitializeResponse | undefined):
     | { promptCapabilities?: { image?: boolean } }
     | undefined
   return capabilities?.promptCapabilities?.image === true
+}
+
+function agentMcpCapabilities(initialized: InitializeResponse | undefined): {
+  readonly http: boolean
+  readonly sse: boolean
+} {
+  const capabilities = (initialized?.agentCapabilities as
+    | { mcpCapabilities?: { http?: unknown; sse?: unknown } }
+    | undefined)?.mcpCapabilities
+  return {
+    http: capabilities?.http === true,
+    sse: capabilities?.sse === true,
+  }
+}
+
+function toAcpMcpServers(
+  servers: readonly RuntimeMcpServer[] | undefined,
+  initialized: InitializeResponse | undefined,
+): McpServer[] {
+  const capabilities = agentMcpCapabilities(initialized)
+  return (servers ?? []).flatMap((server): McpServer[] => {
+    if ('command' in server) {
+      return [{
+        name: server.name,
+        command: server.command,
+        args: [...(server.args ?? [])],
+        env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value })),
+      }]
+    }
+    if (server.type === 'http' || server.type === 'sse') {
+      if (!capabilities[server.type]) return []
+      return [{
+        type: server.type,
+        name: server.name,
+        url: server.url,
+        headers: Object.entries(server.headers ?? {}).map(([name, value]) => ({ name, value })),
+      }]
+    }
+    throw new AgentRuntimeError('INVALID_ARGUMENT', `unsupported MCP server declaration for "${server.name}"`)
+  })
 }
 
 type AcpPromptBlock =
@@ -254,7 +308,11 @@ export class AcpAgentRuntime implements AgentRuntime {
       throw new AgentRuntimeError('INVALID_ARGUMENT', 'cwd must be an absolute path')
     }
     const connection = await this.ensureConnection()
-    const active = await connection.agent.buildSession(options.cwd).start()
+    const mcpServers = toAcpMcpServers(options.mcpServers, this.initializeResponse)
+    const active = await connection.agent.buildSession({
+      cwd: options.cwd,
+      mcpServers,
+    }).start()
     let configOptions: readonly SessionConfigOption[] =
       active.newSessionResponse.configOptions ?? []
     try {
@@ -327,6 +385,12 @@ export class AcpAgentRuntime implements AgentRuntime {
       configOptions,
       queue: new AsyncEventQueue<RuntimeEvent>(),
       pendingPermissions: new Map(),
+      mcpServers: [...(options.mcpServers ?? [])],
+      turnSerial: 0,
+      activeTurn: undefined,
+      attached: true,
+      draining: undefined,
+      resolveDraining: undefined,
       busy: false,
       pump: undefined,
     }
@@ -361,7 +425,10 @@ export class AcpAgentRuntime implements AgentRuntime {
   ): Promise<RuntimeSession> {
     this.assertUsable()
     const existing = this.sessions.get(sessionId)
-    if (existing !== undefined) return existing.session
+    if (existing !== undefined) {
+      await this.ensureSessionAttached(existing)
+      return existing.session
+    }
     const cwd = options.cwd
     if (!cwd || !isAbsolute(cwd)) {
       throw new AgentRuntimeError('INVALID_ARGUMENT', 'cwd must be an absolute path')
@@ -384,7 +451,7 @@ export class AcpAgentRuntime implements AgentRuntime {
       readonly modes?: SessionModeState | null
       readonly configOptions?: readonly SessionConfigOption[] | null
     }
-    const request = { sessionId, cwd, mcpServers: [] }
+    const request = { sessionId, cwd, mcpServers: toAcpMcpServers(options.mcpServers, this.initializeResponse) }
     let configOptions: readonly SessionConfigOption[]
     let modes: SessionModeState | null | undefined
     if (canResume) {
@@ -467,6 +534,12 @@ export class AcpAgentRuntime implements AgentRuntime {
       configOptions,
       queue: new AsyncEventQueue<RuntimeEvent>(),
       pendingPermissions: new Map(),
+      mcpServers: [...(options.mcpServers ?? [])],
+      turnSerial: 0,
+      activeTurn: undefined,
+      attached: true,
+      draining: undefined,
+      resolveDraining: undefined,
       busy: false,
       pump: undefined,
     }
@@ -498,8 +571,23 @@ export class AcpAgentRuntime implements AgentRuntime {
     if (state.busy) {
       throw new AgentRuntimeError('SESSION_BUSY', `session ${sessionId} already has a prompt in flight`)
     }
+    if (state.draining !== undefined) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([
+        state.draining,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 5_000)
+        }),
+      ])
+      if (timer !== undefined) clearTimeout(timer)
+    }
+    await this.ensureSessionAttached(state)
     state.busy = true
     state.session = { ...state.session, status: 'busy' }
+    state.queue.drain()
+    const turnId = ++state.turnSerial
+    state.activeTurn = turnId
+    let ended = false
     const onAbort = () => {
       void this.cancel(sessionId).catch(() => {})
     }
@@ -511,6 +599,7 @@ export class AcpAgentRuntime implements AgentRuntime {
         content as unknown as Parameters<ActiveSession['prompt']>[0],
       )
       promptPromise.catch((error: unknown) => {
+        if (state.activeTurn !== turnId) return
         state.queue.push({
           type: 'error',
           sessionId,
@@ -529,10 +618,22 @@ export class AcpAgentRuntime implements AgentRuntime {
           state.session = { ...state.session, mode: event.modeId }
         }
         yield event
-        if (event.type === 'turn/end') break
+        if (event.type === 'turn/end') {
+          ended = true
+          break
+        }
       }
     } finally {
       options?.signal?.removeEventListener('abort', onAbort)
+      if (state.activeTurn === turnId) state.activeTurn = undefined
+      state.queue.drain()
+      if (!ended && state.attached && !this.disposed
+        && this.sessions.get(sessionId) === state && state.draining === undefined) {
+        state.draining = new Promise<void>((resolve) => {
+          state.resolveDraining = resolve
+        })
+        await this.cancel(sessionId).catch(() => {})
+      }
       state.busy = false
       state.session = { ...state.session, status: 'ready' }
     }
@@ -540,8 +641,9 @@ export class AcpAgentRuntime implements AgentRuntime {
 
   async cancel(sessionId: string): Promise<void> {
     const state = this.requireSession(sessionId)
-    if (!state.busy) return
+    if (!state.busy || !state.attached) return
     const connection = await this.ensureConnection()
+    if (!state.attached || connection.signal.aborted) return
     await connection.agent.notify(methods.agent.session.cancel, { sessionId })
   }
 
@@ -561,7 +663,7 @@ export class AcpAgentRuntime implements AgentRuntime {
 
   async setMode(sessionId: string, modeId: string): Promise<void> {
     const state = this.requireSession(sessionId)
-    const connection = await this.ensureConnection()
+    const connection = await this.ensureSessionAttached(state)
     await connection.agent.request(methods.agent.session.setMode, { sessionId, modeId })
     state.session = { ...state.session, mode: modeId }
   }
@@ -575,7 +677,7 @@ export class AcpAgentRuntime implements AgentRuntime {
         `ACP session ${sessionId} does not expose a model configuration`,
       )
     }
-    const connection = await this.ensureConnection()
+    const connection = await this.ensureSessionAttached(state)
     const response = await connection.agent.request(methods.agent.session.setConfigOption, {
       sessionId,
       configId: option.id,
@@ -637,6 +739,9 @@ export class AcpAgentRuntime implements AgentRuntime {
       state.queue.close()
       for (const pending of state.pendingPermissions.values()) pending.resolve(undefined)
       state.pendingPermissions.clear()
+      state.resolveDraining?.()
+      state.resolveDraining = undefined
+      state.draining = undefined
       state.active.dispose()
       this.sessions.delete(sessionId)
     }
@@ -644,7 +749,8 @@ export class AcpAgentRuntime implements AgentRuntime {
 
   private async ensureConnection(): Promise<ClientConnection> {
     this.assertUsable()
-    if (this.connection) return this.connection
+    if (this.connection !== undefined && !this.connection.signal.aborted) return this.connection
+    if (this.connection !== undefined) await this.detachDeadConnection()
     if (this.connecting) return this.connecting
 
     this.connecting = (async () => {
@@ -718,26 +824,138 @@ export class AcpAgentRuntime implements AgentRuntime {
     }
   }
 
-  private pump(state: AcpSessionState): Promise<void> {
-    return (async () => {
-      try {
-        while (!this.disposed && this.sessions.get(state.session.id) === state) {
-          const message = await state.active.nextUpdate()
-          if (message.kind === 'stop') {
-            state.queue.push({ type: 'turn/end', sessionId: state.session.id, stopReason: message.stopReason })
-            continue
-          }
-          this.translateUpdate(state, message.update)
-        }
-      } catch (error) {
-        if (this.disposed || this.sessions.get(state.session.id) !== state) return
+  private async detachDeadConnection(): Promise<void> {
+    const dead = this.connection
+    if (dead === undefined) return
+    this.connection = undefined
+    for (const state of this.sessions.values()) {
+      if (!state.attached) continue
+      state.attached = false
+      if (state.busy) {
         state.queue.push({
           type: 'error',
           sessionId: state.session.id,
-          message: messageOf(error),
+          message: 'ACP connection closed',
           code: 'PROTOCOL_ERROR',
         })
         state.queue.push({ type: 'turn/end', sessionId: state.session.id, stopReason: 'error' })
+      }
+      for (const pending of state.pendingPermissions.values()) pending.resolve(undefined)
+      state.pendingPermissions.clear()
+      state.active.dispose()
+    }
+    try {
+      dead.close()
+    } catch {
+      // The connection is already closed.
+    }
+    try {
+      await this.options.transport.close?.()
+    } catch {
+      // A dead transport may fail to report its own close.
+    }
+  }
+
+  private async ensureSessionAttached(state: AcpSessionState): Promise<ClientConnection> {
+    const connection = await this.ensureConnection()
+    if (state.attached) return connection
+    if (state.attaching === undefined) {
+      state.attaching = this.reattachSession(state, connection).finally(() => {
+        state.attaching = undefined
+      })
+    }
+    await state.attaching
+    return connection
+  }
+
+  private async reattachSession(
+    state: AcpSessionState,
+    connection: ClientConnection,
+  ): Promise<void> {
+    const capabilities = this.initializeResponse?.agentCapabilities as
+      | { loadSession?: boolean; sessionCapabilities?: { resume?: unknown } }
+      | undefined
+    const resumeFlag = capabilities?.sessionCapabilities?.resume
+    const canResume = resumeFlag !== undefined && resumeFlag !== null && resumeFlag !== false
+    const canLoad = capabilities?.loadSession === true
+    if (!canResume && !canLoad) {
+      throw new AgentRuntimeError(
+        'SESSION_CLOSED',
+        'ACP connection closed and the agent supports neither session/resume nor session/load',
+      )
+    }
+    type ResumedState = {
+      readonly modes?: SessionModeState | null
+      readonly configOptions?: readonly SessionConfigOption[] | null
+    }
+    const request = {
+      sessionId: state.session.id,
+      cwd: state.session.cwd,
+      mcpServers: toAcpMcpServers(state.mcpServers, this.initializeResponse),
+    }
+    const response = canResume
+      ? await connection.agent.request<ResumedState>(methods.agent.session.resume, request)
+      : await connection.agent.request<ResumedState>(methods.agent.session.load, request)
+    let configOptions = response.configOptions ?? state.configOptions
+    let modes = response.modes
+    if (state.session.mode !== undefined && modes !== undefined && modes !== null
+      && modes.currentModeId !== state.session.mode) {
+      await connection.agent.request(methods.agent.session.setMode, {
+        sessionId: state.session.id,
+        modeId: state.session.mode,
+      })
+      modes = { ...modes, currentModeId: state.session.mode }
+    }
+    if (state.session.model !== undefined) {
+      const modelOption = selectConfigOption(configOptions, 'model')
+      if (modelOption !== undefined && modelOption.currentValue !== state.session.model) {
+        const updated = await connection.agent.request<{ configOptions: readonly SessionConfigOption[] }>(
+          methods.agent.session.setConfigOption,
+          { sessionId: state.session.id, configId: modelOption.id, value: state.session.model },
+        )
+        configOptions = updated.configOptions
+      }
+    }
+    if (state.session.reasoningEffort !== undefined) {
+      const effortOption = selectConfigOption(configOptions, 'thought_level')
+      if (effortOption !== undefined && effortOption.currentValue !== state.session.reasoningEffort) {
+        const updated = await connection.agent.request<{ configOptions: readonly SessionConfigOption[] }>(
+          methods.agent.session.setConfigOption,
+          { sessionId: state.session.id, configId: effortOption.id, value: state.session.reasoningEffort },
+        )
+        configOptions = updated.configOptions
+      }
+    }
+    const active = this.attachResumedSession(connection, state.session.id, modes, configOptions)
+    state.active = active
+    state.configOptions = configOptions
+    state.session = { ...state.session, status: 'ready' }
+    state.attached = true
+    state.pump = this.pump(state)
+  }
+
+  private pump(state: AcpSessionState): Promise<void> {
+    return (async () => {
+      while (!this.disposed && state.attached && this.sessions.get(state.session.id) === state) {
+        try {
+          const message = await state.active.nextUpdate()
+          if (message.kind === 'stop') {
+            state.resolveDraining?.()
+            state.resolveDraining = undefined
+            state.draining = undefined
+            if (state.activeTurn !== undefined) {
+              state.queue.push({ type: 'turn/end', sessionId: state.session.id, stopReason: message.stopReason })
+            }
+            continue
+          }
+          this.translateUpdate(state, message.update, state.activeTurn !== undefined)
+        } catch (error) {
+          if (this.disposed || !state.attached || this.sessions.get(state.session.id) !== state) return
+          // The SDK's ActiveSession queue rejects nextUpdate() for a prompt
+          // failure; prompt()'s own promise rejection is the single source of
+          // runtime error events. Keep pumping so a later turn works.
+          void error
+        }
       }
     })()
   }
@@ -770,52 +988,56 @@ export class AcpAgentRuntime implements AgentRuntime {
     })
   }
 
-  private translateUpdate(state: AcpSessionState, update: SessionUpdate): void {
+  private translateUpdate(state: AcpSessionState, update: SessionUpdate, emit = true): void {
     const sessionId = state.session.id
     switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
         if (update.content.type === 'text') {
-          state.queue.push({ type: 'text/delta', sessionId, text: update.content.text })
+          if (emit) state.queue.push({ type: 'text/delta', sessionId, text: update.content.text })
           return
         }
         break
       }
       case 'agent_thought_chunk': {
         if (update.content.type === 'text') {
-          state.queue.push({ type: 'thought/delta', sessionId, text: update.content.text })
+          if (emit) state.queue.push({ type: 'thought/delta', sessionId, text: update.content.text })
           return
         }
         break
       }
       case 'tool_call': {
-        state.queue.push({
-          type: 'tool/start',
-          sessionId,
-          callId: update.toolCallId,
-          title: update.title,
-          ...(update.kind === undefined ? {} : { kind: update.kind }),
-          ...(update.rawInput === undefined ? {} : { input: update.rawInput }),
-        })
+        if (emit) {
+          state.queue.push({
+            type: 'tool/start',
+            sessionId,
+            callId: update.toolCallId,
+            title: update.title,
+            ...(update.kind === undefined ? {} : { kind: update.kind }),
+            ...(update.rawInput === undefined ? {} : { input: update.rawInput }),
+          })
+        }
         return
       }
       case 'tool_call_update': {
-        state.queue.push({
-          type: 'tool/update',
-          sessionId,
-          callId: update.toolCallId,
-          ...(update.status === undefined || update.status === null ? {} : { status: update.status }),
-          ...(update.title === undefined || update.title === null ? {} : { title: update.title }),
-          ...(update.content === undefined || update.content === null ? {} : { content: update.content }),
-        })
+        if (emit) {
+          state.queue.push({
+            type: 'tool/update',
+            sessionId,
+            callId: update.toolCallId,
+            ...(update.status === undefined || update.status === null ? {} : { status: update.status }),
+            ...(update.title === undefined || update.title === null ? {} : { title: update.title }),
+            ...(update.content === undefined || update.content === null ? {} : { content: update.content }),
+          })
+        }
         return
       }
       case 'plan': {
-        state.queue.push({ type: 'plan', sessionId, entries: update.entries })
+        if (emit) state.queue.push({ type: 'plan', sessionId, entries: update.entries })
         return
       }
       case 'current_mode_update': {
         state.session = { ...state.session, mode: update.currentModeId }
-        state.queue.push({ type: 'mode/changed', sessionId, modeId: update.currentModeId })
+        if (emit) state.queue.push({ type: 'mode/changed', sessionId, modeId: update.currentModeId })
         return
       }
       case 'config_option_update': {
@@ -829,7 +1051,7 @@ export class AcpAgentRuntime implements AgentRuntime {
       default:
         break
     }
-    state.queue.push({ type: 'session/update', sessionId, update })
+    if (emit) state.queue.push({ type: 'session/update', sessionId, update })
   }
 
   private requireSession(sessionId: string): AcpSessionState {

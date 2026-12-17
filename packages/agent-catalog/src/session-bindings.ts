@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import type {
   RuntimeLlmSessionBinding,
   RuntimeLlmSessionBindingStore,
@@ -70,6 +71,7 @@ export class AgentSessionBindingStore implements RuntimeLlmSessionBindingStore {
   private domain: DomainHandle | undefined
   private opening: Promise<DomainHandle | undefined> | undefined
   private closed = false
+  private warnedMissingStorage = false
 
   constructor(private readonly ctx: Context) {}
 
@@ -77,7 +79,17 @@ export class AgentSessionBindingStore implements RuntimeLlmSessionBindingStore {
     const domain = await this.openDomain()
     if (domain === undefined) return undefined
     try {
-      const record = domain.table(TABLE_NAME).get(dshSessionId)
+      const table = domain.table(TABLE_NAME)
+      const agents = (this.ctx as unknown as {
+        get(name: string, required?: boolean): unknown
+      }).get('agents', false) as { get?(sessionId: unknown): unknown } | undefined
+      if (agents !== undefined && typeof agents.get === 'function'
+        && agents.get(SessionId(dshSessionId)) === undefined) {
+        // DSH removed the owning session; drop its stale runtime binding lazily.
+        await table.delete(dshSessionId)
+        return undefined
+      }
+      const record = table.get(dshSessionId)
       if (record === undefined) return undefined
       return {
         runtimeId: record.runtimeId,
@@ -92,7 +104,13 @@ export class AgentSessionBindingStore implements RuntimeLlmSessionBindingStore {
 
   async save(dshSessionId: string, binding: RuntimeLlmSessionBinding): Promise<void> {
     const domain = await this.openDomain()
-    if (domain === undefined) return
+    if (domain === undefined) {
+      if (!this.warnedMissingStorage && !this.closed) {
+        this.warnedMissingStorage = true
+        console.warn('dsh-agent-catalog: storageDomain is unavailable; DSH session bindings are not persisted')
+      }
+      return
+    }
     await domain.table(TABLE_NAME).put(dshSessionId, {
       runtimeId: binding.runtimeId,
       runtimeSessionId: binding.runtimeSessionId,
