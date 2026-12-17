@@ -1,6 +1,6 @@
 {
   "name": "dsh-agents-bundle-workspace",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "license": "MIT",
   "description": "Pluggable external agent runtimes for DeepSeek Harness (DSH).",
@@ -12,7 +12,9 @@
     "typecheck": "node scripts/workspace.mjs typecheck",
     "verify": "node scripts/workspace.mjs verify",
     "stage:local": "node scripts/workspace.mjs build && node scripts/stage-local-bundle.mjs",
-    "smoke:deveco": "node scripts/smoke-deveco.mjs"
+    "smoke:deveco": "node scripts/smoke-deveco.mjs",
+    "smoke:capabilities": "node scripts/smoke-capabilities.mjs",
+    "compat:probe": "node scripts/compat-probe.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

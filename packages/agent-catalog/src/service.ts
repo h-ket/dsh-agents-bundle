@@ -467,7 +467,8 @@ export class AgentCatalogService extends Service {
         try {
           return connection.rpc.handle(AGENT_CATALOG_RPC_CHANNEL, (endpoint, payload, signal, peer) =>
             this.handleRpc(endpoint, payload, signal, peer))
-        } catch {
+        } catch (error) {
+          console.error('dsh-agent-catalog: browser RPC registration failed', error)
           return () => {}
         }
       }, 'agent-catalog: browser rpc')
@@ -565,7 +566,13 @@ export class AgentCatalogService extends Service {
 
   private scheduleReconcile(): Promise<void> {
     const run = async () => {
-      if (!this.disposed) await this.reconcile()
+      if (this.disposed) return
+      try {
+        await this.reconcile()
+      } catch (error) {
+        // A single failed reconciliation must not poison the queue forever.
+        console.error('dsh-agent-catalog: agent reconciliation failed', error)
+      }
     }
     this.queue = this.queue.then(run, run)
     return this.queue
@@ -718,8 +725,16 @@ export class AgentCatalogService extends Service {
   }
 
   private async unregister(entry: ActiveEntry): Promise<void> {
-    entry.unregisterLlm()
-    entry.unregisterRuntime()
+    try {
+      entry.unregisterLlm()
+    } catch (error) {
+      console.error('dsh-agent-catalog: failed to unregister LLM adapter', error)
+    }
+    try {
+      entry.unregisterRuntime()
+    } catch (error) {
+      console.error('dsh-agent-catalog: failed to unregister agent runtime', error)
+    }
     await entry.backend.dispose().catch(() => {})
   }
 
@@ -872,8 +887,11 @@ export class AgentCatalogService extends Service {
     let existing: readonly { id: string }[] = []
     try {
       existing = this.ownerContext.llm.listProviders()
-    } catch {
-      // A provider listing failure should not block saving a valid agent.
+    } catch (error) {
+      throw new AgentCatalogError(
+        'provider-check-unavailable',
+        `Could not verify existing provider ids; refusing to save the agent (${error instanceof Error ? error.message : String(error)}).`,
+      )
     }
     const active = this.active.get(definition.id)
     const own = new Set(active?.definition.modes.map((mode) => mode.providerId) ?? [])

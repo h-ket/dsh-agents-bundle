@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import {
   LlmAdapter,
   LlmError,
@@ -93,6 +94,8 @@ export interface RuntimeLlmSessionBinding {
   readonly runtimeSessionId: string
   readonly cwd: string
   readonly fingerprint: string
+  /** Instruction-context message keys already forwarded to the external session. */
+  readonly instructionIds?: readonly string[]
 }
 
 /** Persistence seam supplied by the Agent catalog for cross-restart resume. */
@@ -145,6 +148,7 @@ interface RouteEntry {
 interface SessionEntry {
   readonly dshSessionId: string
   readonly runtimeSessionId: string
+  readonly cwd: string
   provider: string
   mode?: string
   /** Runtime-side model id; null means the runtime's current model is left alone. */
@@ -152,6 +156,7 @@ interface SessionEntry {
   reasoningEffort?: string
   /** Instruction-context messages already forwarded into this runtime session. */
   instructionIds: Set<string>
+  activeController?: AbortController
   busy: boolean
 }
 
@@ -178,12 +183,29 @@ function runtimeFailure(code: string, message: string, cause?: unknown): LlmErro
   )
 }
 
+const RUNTIME_ERROR_CODE_ALIASES: Readonly<Record<string, string>> = {
+  CAPABILITY_UNSUPPORTED: 'RUNTIME_CAPABILITY_UNSUPPORTED',
+  INVALID_ARGUMENT: 'RUNTIME_INVALID_ARGUMENT',
+  SESSION_NOT_FOUND: 'RUNTIME_SESSION_NOT_FOUND',
+  SESSION_BUSY: 'RUNTIME_SESSION_BUSY',
+  PERMISSION_UNKNOWN: 'RUNTIME_PERMISSION_UNKNOWN',
+  PROTOCOL_ERROR: 'RUNTIME_PROTOCOL_ERROR',
+}
+
+function publicRuntimeErrorCode(code: string | undefined, fallbackCode: string): string {
+  if (code === undefined) return fallbackCode
+  if (code.startsWith('RUNTIME_')) return code
+  return RUNTIME_ERROR_CODE_ALIASES[code] ?? fallbackCode
+}
+
 function asLlmError(error: unknown, fallbackCode: string): LlmError {
   if (error instanceof LlmError) return error
   const message = error instanceof Error ? error.message : String(error)
-  const code = typeof (error as { code?: unknown } | undefined)?.code === 'string'
-    ? (error as { code: string }).code
-    : fallbackCode
+  const rawCode = (error as { code?: unknown } | undefined)?.code
+  const code = publicRuntimeErrorCode(
+    typeof rawCode === 'string' ? rawCode : undefined,
+    fallbackCode,
+  )
   return runtimeFailure(code, message, error)
 }
 
@@ -211,7 +233,25 @@ function instructionContextKey(message: RequestMessage): string | undefined {
     | undefined
   if (source?.form !== 'instructions') return undefined
   if ('id' in message && typeof message.id === 'string') return `id:${message.id}`
-  return `content:${JSON.stringify(message.content)}`
+  const digest = createHash('sha256').update(JSON.stringify(message.content)).digest('hex')
+  return `content:${digest}`
+}
+
+const MAX_INSTRUCTION_IDS = 128
+
+function rememberInstructionIds(target: Set<string>, ids: readonly string[]): boolean {
+  let changed = false
+  for (const id of ids) {
+    if (target.has(id)) continue
+    target.add(id)
+    changed = true
+  }
+  while (target.size > MAX_INSTRUCTION_IDS) {
+    const oldest = target.values().next().value as string | undefined
+    if (oldest === undefined) break
+    target.delete(oldest)
+  }
+  return changed
 }
 
 function messageText(
@@ -451,10 +491,12 @@ async function buildPromptInput(
 }
 
 function fallbackRejectOption(options: readonly RuntimePermissionOption[]): string | undefined {
-  const reject = options.find((option) => option.kind === 'reject_once')
-    ?? options.find((option) => option.kind === 'reject_always')
-    ?? options.find((option) => option.kind?.startsWith('reject') === true)
-  return reject?.id
+  const once = options.find((option) => option.kind === 'reject_once')
+  if (once !== undefined) return once.id
+  // Only select a persistent reject when it is the sole offered option;
+  // otherwise fail closed instead of silently upgrading a one-off denial.
+  if (options.length === 1 && options[0]?.kind === 'reject_always') return options[0].id
+  return undefined
 }
 
 function finishForStopReason(stopReason: string | undefined): FinishReason {
@@ -506,6 +548,14 @@ async function removeSessionBinding(
   }
 }
 
+async function removeSessionBindingIfPresent(
+  store: RuntimeLlmSessionBindingStore | undefined,
+  dshSessionId: string,
+): Promise<void> {
+  if (store === undefined) return
+  await removeSessionBinding(store, dshSessionId)
+}
+
 /**
  * Exposes one or more DSH LLM provider routes backed by one AgentRuntime.
  *
@@ -520,6 +570,11 @@ async function removeSessionBinding(
 export class AgentRuntimeLlmAdapter extends LlmAdapter {
   private readonly routes = new Map<string, RouteEntry>()
   private readonly sessions = new Map<string, SessionEntry>()
+  private readonly initializing = new Map<string, {
+    readonly controller: AbortController
+    readonly done: Promise<void>
+  }>()
+  private disposed = false
   private readonly contextWindow: number
 
   constructor(private readonly options: AgentRuntimeLlmAdapterOptions) {
@@ -634,15 +689,26 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
 
   /** Close every external runtime session this adapter created. */
   async dispose(): Promise<void> {
+    this.disposed = true
+    const initializing = [...this.initializing.values()]
+    for (const pending of initializing) pending.controller.abort('adapter disposed')
+    await Promise.allSettled(initializing.map((pending) => pending.done))
     const entries = [...this.sessions.values()]
     this.sessions.clear()
+    for (const entry of entries) entry.activeController?.abort('adapter disposed')
     await Promise.allSettled(entries.map((entry) => this.options.runtime.close(entry.runtimeSessionId)))
   }
 
   /** Close the runtime session bound to one DSH session, if any. */
   async releaseSession(dshSessionId: string): Promise<void> {
+    const initializing = this.initializing.get(dshSessionId)
+    if (initializing !== undefined) {
+      initializing.controller.abort('session released')
+      await initializing.done.catch(() => {})
+    }
     const entry = this.sessions.get(dshSessionId)
     if (entry === undefined) return
+    entry.activeController?.abort('session released')
     this.sessions.delete(dshSessionId)
     await this.options.runtime.close(entry.runtimeSessionId)
   }
@@ -685,6 +751,9 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
       : (model.runtimeModelId ?? model.id)
     const targetReasoningEffort = options.reasoningEffort
 
+    if (this.disposed) {
+      throw runtimeFailure('RUNTIME_UNAVAILABLE', 'The external runtime adapter is disposed.')
+    }
     let entry = this.sessions.get(dshSessionId)
     if (entry?.busy === true) {
       throw runtimeFailure(
@@ -692,125 +761,37 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
         `DSH session ${dshSessionId} already has a prompt in flight in the external runtime.`,
       )
     }
-    try {
-      if (entry === undefined) {
-        const cwd = await this.options.resolveCwd(dshSessionId)
-        if (cwd === undefined || cwd.length === 0) {
-          throw runtimeFailure(
-            'RUNTIME_CWD_UNAVAILABLE',
-            `The working directory for DSH session ${dshSessionId} is unavailable.`,
-          )
-        }
-        let mcpServers: readonly RuntimeMcpServer[] | undefined
-        if (this.options.resolveMcpServers !== undefined) {
-          try {
-            mcpServers = await this.options.resolveMcpServers(dshSessionId)
-          } catch (error) {
-            throw runtimeFailure(
-              'RUNTIME_TOOL_BRIDGE_UNAVAILABLE',
-              `The session tool bridge could not be started (${errorMessage(error)}).`,
-              error,
-            )
-          }
-        }
-        const mcpServerOption = mcpServers === undefined || mcpServers.length === 0
-          ? {}
-          : { mcpServers }
-        const bindings = this.options.sessionBindings
-        const fingerprint = this.options.sessionFingerprint
-        const canPersist = bindings !== undefined && fingerprint !== undefined
-        let restored: RuntimeSession | undefined
-        if (canPersist) {
-          let stored: RuntimeLlmSessionBinding | undefined
-          try {
-            stored = await bindings.load(dshSessionId)
-          } catch {
-            stored = undefined
-          }
-          if (stored !== undefined) {
-            const compatible = stored.runtimeId === this.options.runtime.descriptor.id
-              && stored.cwd === cwd
-              && stored.fingerprint === fingerprint
-            const resume = this.options.runtime.resumeSession
-            if (compatible && typeof resume === 'function') {
-              try {
-                restored = await resume.call(
-                  this.options.runtime,
-                  stored.runtimeSessionId,
-                  { cwd, ...mcpServerOption },
-                )
-              } catch (error) {
-                const definitive = isDefinitiveResumeFailure(error)
-                if (definitive) await removeSessionBinding(bindings, dshSessionId)
-                throw runtimeFailure(
-                  'RUNTIME_RESUME_FAILED',
-                  definitive
-                    ? `The external agent session could not be resumed and its saved mapping was cleared (${errorMessage(error)}). Send the message again to start a new external session.`
-                    : `The external agent session could not be resumed (${errorMessage(error)}). Its saved mapping was kept for retry.`,
-                  error,
-                )
-              }
-            } else if (typeof bindings.remove === 'function') {
-              await removeSessionBinding(bindings, dshSessionId)
-            }
-          }
-        }
-        if (restored !== undefined) {
-          entry = {
-            dshSessionId,
-            runtimeSessionId: restored.id,
-            provider: route.provider,
-            ...(restored.mode === undefined ? {} : { mode: restored.mode }),
-            runtimeModelId: restored.model ?? null,
-            ...(restored.reasoningEffort === undefined
-              ? {}
-              : { reasoningEffort: restored.reasoningEffort }),
-            instructionIds: new Set<string>(),
-            busy: false,
-          }
-        } else {
-          const created = await this.options.runtime.createSession({
-            cwd,
-            ...mcpServerOption,
-            ...(route.mode === undefined ? {} : { mode: route.mode }),
-            ...(targetRuntimeModelId === null ? {} : { model: targetRuntimeModelId }),
-            ...(targetReasoningEffort === undefined ? {} : { reasoningEffort: targetReasoningEffort }),
-          })
-          entry = {
-            dshSessionId,
-            runtimeSessionId: created.id,
-            provider: route.provider,
-            ...(created.mode === undefined && route.mode === undefined
-              ? {}
-              : { mode: created.mode ?? route.mode }),
-            runtimeModelId: targetRuntimeModelId,
-            ...(targetReasoningEffort === undefined && created.reasoningEffort === undefined
-              ? {}
-              : { reasoningEffort: targetReasoningEffort ?? created.reasoningEffort }),
-            instructionIds: new Set<string>(),
-            busy: false,
-          }
-          if (canPersist
-            && typeof this.options.runtime.resumeSession === 'function'
-            && this.options.runtime.descriptor.capabilities.includes('resume')) {
-            try {
-              await bindings.save(dshSessionId, {
-                runtimeId: this.options.runtime.descriptor.id,
-                runtimeSessionId: created.id,
-                cwd,
-                fingerprint,
-              })
-            } catch {
-              // Persistence is best-effort; the live session can still proceed.
-            }
-          }
-        }
-        this.sessions.set(dshSessionId, entry)
+    if (entry === undefined) {
+      if (this.initializing.has(dshSessionId)) {
+        throw runtimeFailure(
+          'RUNTIME_SESSION_BUSY',
+          `DSH session ${dshSessionId} is already creating an external runtime session.`,
+        )
       }
-      entry.busy = true
-    } catch (error) {
-      throw asLlmError(error, 'RUNTIME_UNAVAILABLE')
+      const controller = new AbortController()
+      let finish!: () => void
+      const done = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      const pending = { controller, done }
+      this.initializing.set(dshSessionId, pending)
+      try {
+        entry = await this.initializeSession(
+          dshSessionId,
+          route,
+          targetRuntimeModelId,
+          targetReasoningEffort,
+          controller.signal,
+        )
+        this.sessions.set(dshSessionId, entry)
+      } catch (error) {
+        throw asLlmError(error, 'RUNTIME_UNAVAILABLE')
+      } finally {
+        if (this.initializing.get(dshSessionId) === pending) this.initializing.delete(dshSessionId)
+        finish()
+      }
     }
+    entry.busy = true
 
     try {
       if (route.mode !== undefined && entry.mode !== route.mode) {
@@ -888,6 +869,7 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
     let completed = false
     let sawRuntimeActivity = false
     const controller = new AbortController()
+    entry.activeController = controller
     const onAbort = () => controller.abort(options.signal?.reason)
     if (options.signal?.aborted) controller.abort(options.signal.reason)
     else options.signal?.addEventListener('abort', onAbort, { once: true })
@@ -979,14 +961,174 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
       // instruction context pending so the next prompt retries it. Once the
       // agent produced any activity (or the turn did not end in error), the
       // context was delivered and must not be duplicated later.
-      if (completed && (finish.kind !== 'error' || sawRuntimeActivity)) {
-        for (const contextId of promptContextIds) entry.instructionIds.add(contextId)
+      if (entry.activeController === controller) entry.activeController = undefined
+      if (completed && (finish.kind !== 'error' || sawRuntimeActivity)
+        && this.sessions.get(dshSessionId) === entry
+        && rememberInstructionIds(entry.instructionIds, promptContextIds)) {
+        await this.persistBinding(entry)
       }
       entry.busy = false
     }
 
     if (open !== undefined) yield blockEnd(open)
     yield { type: 'finish', reason: finish }
+  }
+
+  private async initializeSession(
+    dshSessionId: string,
+    route: RouteEntry,
+    targetRuntimeModelId: string | null,
+    targetReasoningEffort: string | undefined,
+    signal: AbortSignal,
+  ): Promise<SessionEntry> {
+    const ensureActive = (): void => {
+      if (!signal.aborted) return
+      throw runtimeFailure(
+        'RUNTIME_SESSION_RELEASED',
+        `DSH session ${dshSessionId} was released before its external session was ready.`,
+      )
+    }
+    ensureActive()
+    const cwd = await this.options.resolveCwd(dshSessionId)
+    ensureActive()
+    if (cwd === undefined || cwd.length === 0) {
+      throw runtimeFailure(
+        'RUNTIME_CWD_UNAVAILABLE',
+        `The working directory for DSH session ${dshSessionId} is unavailable.`,
+      )
+    }
+    let mcpServers: readonly RuntimeMcpServer[] | undefined
+    if (this.options.resolveMcpServers !== undefined) {
+      try {
+        mcpServers = await this.options.resolveMcpServers(dshSessionId)
+      } catch (error) {
+        throw runtimeFailure(
+          'RUNTIME_TOOL_BRIDGE_UNAVAILABLE',
+          `The session tool bridge could not be started (${errorMessage(error)}).`,
+          error,
+        )
+      }
+      ensureActive()
+    }
+    const mcpServerOption = mcpServers === undefined || mcpServers.length === 0
+      ? {}
+      : { mcpServers }
+    const bindings = this.options.sessionBindings
+    const fingerprint = this.options.sessionFingerprint
+    const canPersist = bindings !== undefined && fingerprint !== undefined
+    let stored: RuntimeLlmSessionBinding | undefined
+    if (canPersist) {
+      try {
+        stored = await bindings.load(dshSessionId)
+      } catch {
+        stored = undefined
+      }
+      ensureActive()
+    }
+    let restored: RuntimeSession | undefined
+    let openedSessionId: string | undefined
+    try {
+      if (canPersist && stored !== undefined) {
+        const compatible = stored.runtimeId === this.options.runtime.descriptor.id
+          && stored.cwd === cwd
+          && stored.fingerprint === fingerprint
+        const resume = this.options.runtime.resumeSession
+        if (compatible && typeof resume === 'function') {
+          try {
+            restored = await resume.call(
+              this.options.runtime,
+              stored.runtimeSessionId,
+              { cwd, ...mcpServerOption },
+            )
+          } catch (error) {
+            if (signal.aborted) throw error
+            const definitive = isDefinitiveResumeFailure(error)
+            if (definitive) await removeSessionBinding(bindings, dshSessionId)
+            throw runtimeFailure(
+              'RUNTIME_RESUME_FAILED',
+              definitive
+                ? `The external agent session could not be resumed and its saved mapping was cleared (${errorMessage(error)}). Send the message again to start a new external session.`
+                : `The external agent session could not be resumed (${errorMessage(error)}). Its saved mapping was kept for retry.`,
+              error,
+            )
+          }
+          if (restored !== undefined) openedSessionId = restored.id
+          ensureActive()
+        } else {
+          await removeSessionBinding(bindings, dshSessionId)
+          ensureActive()
+        }
+      }
+      let entry: SessionEntry
+      if (restored !== undefined) {
+        entry = {
+          dshSessionId,
+          runtimeSessionId: restored.id,
+          cwd,
+          provider: route.provider,
+          ...(restored.mode === undefined ? {} : { mode: restored.mode }),
+          runtimeModelId: restored.model ?? null,
+          ...(restored.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: restored.reasoningEffort }),
+          instructionIds: new Set<string>(stored?.instructionIds ?? []),
+          busy: false,
+        }
+      } else {
+        const created = await this.options.runtime.createSession({
+          cwd,
+          ...mcpServerOption,
+          ...(route.mode === undefined ? {} : { mode: route.mode }),
+          ...(targetRuntimeModelId === null ? {} : { model: targetRuntimeModelId }),
+          ...(targetReasoningEffort === undefined ? {} : { reasoningEffort: targetReasoningEffort }),
+        })
+        openedSessionId = created.id
+        ensureActive()
+        entry = {
+          dshSessionId,
+          runtimeSessionId: created.id,
+          cwd,
+          provider: route.provider,
+          ...(created.mode === undefined && route.mode === undefined
+            ? {}
+            : { mode: created.mode ?? route.mode }),
+          runtimeModelId: targetRuntimeModelId,
+          ...(targetReasoningEffort === undefined && created.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: targetReasoningEffort ?? created.reasoningEffort }),
+          instructionIds: new Set<string>(),
+          busy: false,
+        }
+        await this.persistBinding(entry)
+        ensureActive()
+      }
+      return entry
+    } catch (error) {
+      if (openedSessionId !== undefined) {
+        await removeSessionBindingIfPresent(bindings, dshSessionId)
+        await this.options.runtime.close(openedSessionId).catch(() => {})
+      }
+      throw error
+    }
+  }
+
+  private async persistBinding(entry: SessionEntry): Promise<void> {
+    const bindings = this.options.sessionBindings
+    const fingerprint = this.options.sessionFingerprint
+    if (bindings === undefined || fingerprint === undefined
+      || typeof this.options.runtime.resumeSession !== 'function'
+      || !this.options.runtime.descriptor.capabilities.includes('resume')) return
+    try {
+      await bindings.save(entry.dshSessionId, {
+        runtimeId: this.options.runtime.descriptor.id,
+        runtimeSessionId: entry.runtimeSessionId,
+        cwd: entry.cwd,
+        fingerprint,
+        ...(entry.instructionIds.size === 0 ? {} : { instructionIds: [...entry.instructionIds] }),
+      })
+    } catch {
+      // Persistence is best-effort; the live session can still proceed.
+    }
   }
 
   private requireRoute(provider: string): RouteEntry {

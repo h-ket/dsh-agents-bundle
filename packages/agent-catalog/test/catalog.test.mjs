@@ -275,7 +275,7 @@ test('bridges model-invocable DSH skills over a session-scoped MCP endpoint', as
       }
       if (name === 'workingDirectory') {
         return {
-          host: () => undefined,
+          host: () => ({ cwd: '/workspace/project', id: 'local' }),
           async ensure(scope, signal) {
             assert.equal(scope, agent)
             assert.ok(signal instanceof AbortSignal)
@@ -283,13 +283,34 @@ test('bridges model-invocable DSH skills over a session-scoped MCP endpoint', as
           },
         }
       }
+      if (name === 'loader') {
+        return {
+          *entries() {
+            yield {
+              options: {
+                name: '@deepseek-ai/dsh-tool-skill',
+                config: { excludedSkills: ['excluded-skill', 'Invalid_Name'] },
+              },
+            }
+            yield {
+              options: {
+                name: 'some-other-plugin',
+                config: { excludedSkills: ['local-skill'] },
+              },
+            }
+          },
+        }
+      }
+      if (name === 'toolExecHosts') {
+        return { allowHostSwitch: false }
+      }
       if (name === 'skills') {
         return {
           async list(options) {
             lookups.push('list')
             assert.equal(options.scope, agent)
             assert.equal(options.cwd, '/workspace/project')
-            assert.equal(options.host, undefined)
+            assert.equal(options.host, 'local')
             return [
               {
                 name: 'alpha-skill',
@@ -299,6 +320,33 @@ test('bridges model-invocable DSH skills over a session-scoped MCP endpoint', as
                 provider: 'filesystem',
                 invocation: { modelInvocable: true, userInvocable: true },
                 content: 'Follow the alpha instructions.',
+              },
+              {
+                name: 'excluded-skill',
+                description: 'Explicitly excluded by DSH consumer config',
+                invocation: { modelInvocable: true, userInvocable: true },
+                content: 'Must not be exposed through the bridge.',
+              },
+              {
+                name: 'local-skill',
+                description: 'Local directory resource skill',
+                invocation: { modelInvocable: true, userInvocable: true },
+                resourceBase: { kind: 'directory', path: '/workspace/project/skills/local-skill', host: 'local' },
+                content: 'Use local resources.',
+              },
+              {
+                name: 'remote-skill',
+                description: 'Skill whose resources live on another host',
+                invocation: { modelInvocable: true, userInvocable: true },
+                resourceBase: { kind: 'directory', path: '/remote/skills/remote-skill', host: 'remote-host' },
+                content: 'Do not expose while host switching is disabled.',
+              },
+              {
+                name: 'url-skill',
+                description: 'URL-backed resource skill',
+                invocation: { modelInvocable: true, userInvocable: true },
+                resourceBase: { kind: 'url', url: 'https://example.invalid/skill' },
+                content: 'URL resources stay usable from any host.',
               },
               {
                 name: 'user-only-skill',
@@ -329,6 +377,19 @@ test('bridges model-invocable DSH skills over a session-scoped MCP endpoint', as
                 invocation: { modelInvocable: false, userInvocable: true },
                 content: 'Not for models',
               },
+              {
+                name: 'excluded-skill',
+                description: 'Explicitly excluded by DSH consumer config',
+                invocation: { modelInvocable: true, userInvocable: true },
+                content: 'Must not be exposed through the bridge.',
+              },
+              {
+                name: 'remote-skill',
+                description: 'Skill whose resources live on another host',
+                invocation: { modelInvocable: true, userInvocable: true },
+                resourceBase: { kind: 'directory', path: '/remote/skills/remote-skill', host: 'remote-host' },
+                content: 'Do not expose while host switching is disabled.',
+              },
             ].find((skill) => skill.name === name)
           },
         }
@@ -358,7 +419,11 @@ test('bridges model-invocable DSH skills over a session-scoped MCP endpoint', as
       params: { name: 'skills_list', arguments: {} },
     })
     assert.match(catalog.result.content[0].text, /alpha-skill/)
+    assert.match(catalog.result.content[0].text, /local-skill/)
+    assert.match(catalog.result.content[0].text, /url-skill/)
     assert.doesNotMatch(catalog.result.content[0].text, /user-only-skill/)
+    assert.doesNotMatch(catalog.result.content[0].text, /excluded-skill/)
+    assert.doesNotMatch(catalog.result.content[0].text, /remote-skill/)
     assert.match(catalog.result.content[0].text, /skill discovery was incomplete/)
     assert.equal(catalog.result.isError, false)
 
@@ -378,7 +443,27 @@ test('bridges model-invocable DSH skills over a session-scoped MCP endpoint', as
       params: { name: 'skills_load', arguments: { name: 'user-only-skill' } },
     })
     assert.equal(hidden.result.isError, true)
-    assert.deepEqual(lookups, ['snapshot', 'list', 'get:alpha-skill', 'get:user-only-skill'])
+    const excluded = await call({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'skills_load', arguments: { name: 'excluded-skill' } },
+    })
+    assert.equal(excluded.result.isError, true)
+    const remote = await call({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'skills_load', arguments: { name: 'remote-skill' } },
+    })
+    assert.equal(remote.result.isError, true)
+    assert.deepEqual(lookups, [
+      'snapshot',
+      'list',
+      'get:alpha-skill',
+      'get:user-only-skill',
+      'get:remote-skill',
+    ])
   } finally {
     await handle.close()
   }
@@ -557,6 +642,28 @@ test('serializes concurrent config writes without losing Agent definitions', asy
     const listedIds = (await env.ctx.agentCatalog.list()).map((agent) => agent.id)
     assert.ok(listedIds.includes('race-a'))
     assert.ok(listedIds.includes('race-b'))
+  } finally {
+    await env.dispose()
+  }
+})
+
+test('refuses to save an Agent when existing provider ids cannot be verified', async () => {
+  const env = await setup({})
+  try {
+    env.catalogFiber.entry = { id: 'agent-catalog' }
+    const original = env.ctx.llm.listProviders.bind(env.ctx.llm)
+    env.ctx.llm.listProviders = () => {
+      throw new Error('llm registry unavailable')
+    }
+    try {
+      await assert.rejects(
+        () => env.ctx.agentCatalog.save(customAgent({ id: 'provider-check-agent' }), new AbortController().signal),
+        /Could not verify existing provider ids/,
+      )
+    } finally {
+      env.ctx.llm.listProviders = original
+    }
+    assert.deepEqual(env.ctx.configEditor.current.customAgents, [])
   } finally {
     await env.dispose()
   }

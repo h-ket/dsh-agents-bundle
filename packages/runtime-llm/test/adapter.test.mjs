@@ -724,6 +724,234 @@ test('stores and resumes DSH session bindings across adapter instances', async (
   assert.deepEqual(runtime2.prompts.map((prompt) => prompt.text), ['second'])
 })
 
+test('persists forwarded instruction ids so a resumed adapter does not replay context', async () => {
+  const saved = new Map()
+  const sessionBindings = {
+    load: (id) => saved.get(id),
+    save: (id, binding) => { saved.set(id, binding) },
+    remove: (id) => { saved.delete(id) },
+  }
+  const context = (id, text) => ({
+    id,
+    role: 'user',
+    content: [{ type: 'text', text }],
+    source: { kind: 'agent-instructions', form: 'instructions', changes: [] },
+  })
+  const ctx1 = context('ctx-1', '<system-reminder>Rules one</system-reminder>')
+  const ctx2 = context('ctx-2', '<system-reminder>Rules two</system-reminder>')
+  const first = userMessage('first')
+  const second = userMessage('second')
+  const third = userMessage('third')
+
+  const runtime1 = new ScriptedRuntime()
+  const adapter1 = createAdapter(runtime1, { sessionBindings, sessionFingerprint: 'fp-ctx' })
+  await collect(adapter1, {
+    provider: 'scripted-build', model: 'model-a', sessionId: 'dsh-ctx-persist',
+    messages: [ctx1, first],
+  })
+  assert.deepEqual(saved.get('dsh-ctx-persist').instructionIds, ['id:ctx-1'])
+
+  const runtime2 = new ScriptedRuntime()
+  const adapter2 = createAdapter(runtime2, { sessionBindings, sessionFingerprint: 'fp-ctx' })
+  await collect(adapter2, {
+    provider: 'scripted-build', model: 'model-a', sessionId: 'dsh-ctx-persist',
+    messages: [ctx1, first, second],
+  })
+  assert.equal(runtime2.created.length, 0)
+  assert.deepEqual(runtime2.prompts.map((prompt) => prompt.text), ['second'])
+
+  await collect(adapter2, {
+    provider: 'scripted-build', model: 'model-a', sessionId: 'dsh-ctx-persist',
+    messages: [ctx1, first, second, ctx2, third],
+  })
+  assert.deepEqual(runtime2.prompts.map((prompt) => prompt.text), [
+    'second',
+    '<system-reminder>Rules two</system-reminder>\n\nthird',
+  ])
+  assert.deepEqual(saved.get('dsh-ctx-persist').instructionIds, ['id:ctx-1', 'id:ctx-2'])
+  await adapter1.dispose()
+  await adapter2.dispose()
+})
+
+test('rejects a concurrent initialization instead of leaking a second runtime session', async () => {
+  const runtime = new ScriptedRuntime()
+  const original = runtime.createSession.bind(runtime)
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  runtime.createSession = async (options) => {
+    await gate
+    return original(options)
+  }
+  const adapter = createAdapter(runtime)
+  const options = {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-concurrent',
+    messages: [userMessage('first')],
+  }
+  const first = collect(adapter, options)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await assert.rejects(
+    () => collect(adapter, { ...options, messages: [userMessage('second')] }),
+    (error) => error.code === 'RUNTIME_SESSION_BUSY',
+  )
+  release()
+  await first
+  assert.equal(runtime.created.length, 1)
+  assert.equal(runtime.prompts.length, 1)
+  await adapter.dispose()
+})
+
+test('release during initialization aborts creation, closes the runtime session and leaves no entry', async () => {
+  const saved = new Map()
+  const sessionBindings = {
+    load: (id) => saved.get(id),
+    save: (id, binding) => { saved.set(id, binding) },
+    remove: (id) => { saved.delete(id) },
+  }
+  const runtime = new ScriptedRuntime()
+  const original = runtime.createSession.bind(runtime)
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  runtime.createSession = async (options) => {
+    await gate
+    return original(options)
+  }
+  const servers = [{ type: 'http', name: 'dsh', url: 'http://127.0.0.1:1/mcp/first' }]
+  let resolutions = 0
+  const adapter = createAdapter(runtime, {
+    sessionBindings,
+    sessionFingerprint: 'fp-release',
+    resolveMcpServers: async () => {
+      resolutions += 1
+      return servers
+    },
+  })
+  const pending = collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-release',
+    messages: [userMessage('first')],
+  }).then(
+    () => undefined,
+    (error) => error,
+  )
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const releasing = adapter.releaseSession('dsh-release')
+  release()
+  await releasing
+  const error = await pending
+  assert.equal(error?.code, 'RUNTIME_SESSION_RELEASED')
+  assert.deepEqual(runtime.closed, ['rt-1'])
+  assert.equal(saved.has('dsh-release'), false)
+  assert.equal(resolutions, 1)
+
+  runtime.createSession = original
+  servers[0] = { type: 'http', name: 'dsh', url: 'http://127.0.0.1:1/mcp/second' }
+  runtime.script = [{ type: 'text/delta', text: 'after release' }]
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-release',
+    messages: [userMessage('again')],
+  })
+  assert.equal(resolutions, 2)
+  assert.equal(runtime.created.length, 2)
+  assert.deepEqual(runtime.created[1].options.mcpServers, servers)
+  await adapter.dispose()
+})
+
+test('reports bridge startup failures and lets the next call retry with a fresh bridge', async () => {
+  const runtime = new ScriptedRuntime()
+  let calls = 0
+  const adapter = createAdapter(runtime, {
+    resolveMcpServers: async () => {
+      calls += 1
+      if (calls === 1) throw new Error('bridge port bind failed')
+      return [{ type: 'http', name: 'dsh', url: 'http://127.0.0.1:1/mcp/retry' }]
+    },
+  })
+  await assert.rejects(
+    () => collect(adapter, {
+      provider: 'scripted-build', model: 'model-a', sessionId: 'dsh-bridge-fail',
+      messages: [userMessage('first')],
+    }),
+    (error) => error.code === 'RUNTIME_TOOL_BRIDGE_UNAVAILABLE',
+  )
+  await collect(adapter, {
+    provider: 'scripted-build', model: 'model-a', sessionId: 'dsh-bridge-fail',
+    messages: [userMessage('second')],
+  })
+  assert.equal(calls, 2)
+  assert.equal(runtime.created.length, 1)
+  assert.deepEqual(runtime.created[0].options.mcpServers, [
+    { type: 'http', name: 'dsh', url: 'http://127.0.0.1:1/mcp/retry' },
+  ])
+  await adapter.dispose()
+})
+
+test('maps runtime error codes into the RUNTIME_* family', async () => {
+  const runtime = new ScriptedRuntime()
+  runtime.selectModel = async () => {
+    throw Object.assign(new Error('capability missing'), { code: 'CAPABILITY_UNSUPPORTED' })
+  }
+  const adapter = createAdapter(runtime)
+  await collect(adapter, {
+    provider: 'scripted-build', model: 'model-a', sessionId: 'dsh-error-code',
+    messages: [userMessage('first')],
+  })
+  await assert.rejects(
+    () => collect(adapter, {
+      provider: 'scripted-build', model: 'model-b', sessionId: 'dsh-error-code',
+      messages: [userMessage('second')],
+    }),
+    (error) => error.code === 'RUNTIME_CAPABILITY_UNSUPPORTED',
+  )
+  await adapter.dispose()
+})
+
+test('fails closed instead of choosing a persistent reject for a one-time denial', async () => {
+  const runtime = new ScriptedRuntime()
+  runtime.script = [
+    {
+      type: 'permission/request',
+      options: [
+        { id: 'allow-always', name: 'Allow always', kind: 'allow_always' },
+        { id: 'deny-always', name: 'Deny always', kind: 'reject_always' },
+      ],
+    },
+    { type: 'text/delta', text: 'should not run' },
+  ]
+  const adapter = createAdapter(runtime)
+  const chunks = await collect(adapter, {
+    provider: 'scripted-build', model: 'model-a', sessionId: 'dsh-reject-always',
+    messages: [userMessage('ask permission')],
+  })
+  assert.deepEqual(runtime.permissionResponses, [])
+  assert.equal(chunks.at(-1)?.reason.kind, 'aborted')
+  assert.equal(chunks.at(-1)?.reason.failure.code, 'RUNTIME_PERMISSION_UNAVAILABLE')
+  await adapter.dispose()
+})
+
+test('uses a sole reject_always option only when it is the entire offered set', async () => {
+  const runtime = new ScriptedRuntime()
+  runtime.script = [
+    {
+      type: 'permission/request',
+      options: [{ id: 'only-deny', name: 'Deny always', kind: 'reject_always' }],
+    },
+    { type: 'text/delta', text: 'after single deny' },
+  ]
+  const adapter = createAdapter(runtime)
+  const chunks = await collect(adapter, {
+    provider: 'scripted-build', model: 'model-a', sessionId: 'dsh-sole-reject-always',
+    messages: [userMessage('ask permission')],
+  })
+  assert.deepEqual(runtime.permissionResponses, ['only-deny'])
+  assert.equal(chunks.at(-1)?.reason.kind, 'stop')
+  await adapter.dispose()
+})
+
 test('passes session-scoped MCP servers to createSession and resumeSession', async () => {
   const saved = new Map()
   const sessionBindings = {

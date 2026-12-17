@@ -40,11 +40,21 @@ function parseSessionBinding(raw: unknown): StoredSessionBinding {
   if (record.updatedAt !== undefined && typeof record.updatedAt !== 'string') {
     throw new TypeError('session binding updatedAt must be a string')
   }
+  let instructionIds: string[] | undefined
+  if (record.instructionIds !== undefined) {
+    if (!Array.isArray(record.instructionIds)
+      || record.instructionIds.length > 128
+      || record.instructionIds.some((id) => typeof id !== 'string' || id.length === 0 || id.length > 512)) {
+      throw new TypeError('session binding instructionIds must be an array of bounded non-empty strings')
+    }
+    instructionIds = [...record.instructionIds] as string[]
+  }
   return {
     runtimeId: record.runtimeId as string,
     runtimeSessionId: record.runtimeSessionId as string,
     cwd: record.cwd as string,
     fingerprint: record.fingerprint as string,
+    ...(instructionIds === undefined ? {} : { instructionIds }),
     ...(record.updatedAt === undefined ? {} : { updatedAt: record.updatedAt as string }),
   }
 }
@@ -96,6 +106,7 @@ export class AgentSessionBindingStore implements RuntimeLlmSessionBindingStore {
         runtimeSessionId: record.runtimeSessionId,
         cwd: record.cwd,
         fingerprint: record.fingerprint,
+        ...(record.instructionIds === undefined ? {} : { instructionIds: [...record.instructionIds] }),
       }
     } catch {
       return undefined
@@ -116,6 +127,7 @@ export class AgentSessionBindingStore implements RuntimeLlmSessionBindingStore {
       runtimeSessionId: binding.runtimeSessionId,
       cwd: binding.cwd,
       fingerprint: binding.fingerprint,
+      ...(binding.instructionIds === undefined ? {} : { instructionIds: [...binding.instructionIds] }),
       updatedAt: new Date().toISOString(),
     })
   }

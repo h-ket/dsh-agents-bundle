@@ -11,7 +11,7 @@ async function collectPrompt(runtime, sessionId, text) {
   return events
 }
 
-function createFakeAgent({ resume = true, load = true, image = true, mcp = true } = {}) {
+function createFakeAgent({ resume = true, load = true, image = true, mcp = true, effort = true } = {}) {
   const state = {
     mode: 'build',
     model: 'model-a',
@@ -66,7 +66,7 @@ function createFakeAgent({ resume = true, load = true, image = true, mcp = true 
       if (option.id === 'mode') option.currentValue = state.mode
       if (option.id === 'effort') option.currentValue = state.effort
     }
-    return configOptions
+    return effort ? configOptions : configOptions.filter((option) => option.id !== 'effort')
   }
 
   const app = agent({ name: 'fake-acp-agent' })
@@ -288,6 +288,77 @@ test('applies and switches ACP model configuration options', async () => {
   await runtime.selectModel(session.id, 'model-a', 'low')
   assert.equal(fake.state.model, 'model-a')
   assert.equal(fake.state.effort, 'low')
+})
+
+test('rejects an unsupported effort request before partially changing the model', async () => {
+  const fake = createFakeAgent({ effort: false })
+  const runtime = new AcpAgentRuntime({
+    id: 'fake-acp-no-effort',
+    displayName: 'Fake ACP No Effort',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  try {
+    const session = await runtime.createSession({ cwd })
+    assert.equal(fake.state.model, 'model-a')
+    await assert.rejects(
+      () => runtime.selectModel(session.id, 'model-b', 'high'),
+      (error) => error.code === 'CAPABILITY_UNSUPPORTED',
+    )
+    assert.equal(fake.state.model, 'model-a')
+
+    await runtime.selectModel(session.id, 'model-b')
+    assert.equal(fake.state.model, 'model-b')
+  } finally {
+    await runtime.dispose()
+  }
+})
+
+test('negotiates heterogeneous capability profiles without DevEco-specific assumptions', async () => {
+  const profiles = [
+    { resume: true, load: false, image: true, mcp: true, expectResume: true, expectImage: true, expectHttp: 1 },
+    { resume: false, load: true, image: false, mcp: false, expectResume: true, expectImage: false, expectHttp: 0 },
+    { resume: false, load: false, image: false, mcp: true, expectResume: false, expectImage: false, expectHttp: 1 },
+  ]
+  for (const profile of profiles) {
+    const fake = createFakeAgent({
+      resume: profile.resume,
+      load: profile.load,
+      image: profile.image,
+      mcp: profile.mcp,
+    })
+    const runtime = new AcpAgentRuntime({
+      id: `matrix-${profile.resume}-${profile.load}-${profile.image}-${profile.mcp}`,
+      displayName: 'Capability Matrix ACP',
+      transport: new InProcessAcpTransport(fake.app),
+    })
+    try {
+      const session = await runtime.createSession({
+        cwd,
+        mcpServers: [
+          { type: 'http', name: 'remote', url: 'http://127.0.0.1:1/mcp/matrix' },
+          { name: 'local', command: 'node', args: ['skill-server.mjs'] },
+        ],
+      })
+      assert.equal(runtime.descriptor.capabilities.includes('resume'), profile.expectResume)
+      assert.equal(fake.state.lastNewSession.mcpServers.length, 1 + profile.expectHttp)
+      for await (const _event of runtime.prompt(session.id, {
+        text: 'inspect capability profile',
+        parts: [
+          { type: 'text', text: 'inspect capability profile' },
+          { type: 'image', data: 'aW1hZ2U=', mediaType: 'image/png', name: 'matrix.png' },
+        ],
+      })) {
+        // Drain the prompt.
+      }
+      assert.equal(fake.state.lastPrompt.filter((block) => block.type === 'image').length,
+        profile.expectImage ? 1 : 0)
+      if (!profile.expectImage) {
+        assert.ok(fake.state.lastPrompt.some((block) => block.type === 'text' && /omitted/.test(block.text)))
+      }
+    } finally {
+      await runtime.dispose()
+    }
+  }
 })
 
 test('bridges ACP permission requests through respondPermission', async () => {

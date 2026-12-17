@@ -1,5 +1,59 @@
 # Changelog
 
+## [0.1.6] - 2026-12-17
+
+内部开发检查点（非正式发布）。主题是“**可信的通用底座**”：先把 v0.1.5 复审遗留的可靠性缺陷与契约做对，把只读 skills 桥泛化为通用只读 capability bridge，建立兼容/冒烟门禁，并产出 v0.2 原生深度接入预研 ADR；不新增多 Agent 蜂巢、控制台或写操作。
+
+### 修复与可靠性
+
+- `dsh-runtime-llm`：
+  - V6：初始化前同步占位 `initializing`，并发同 DSH 会话的 `stream()` 第二个立即得到 `RUNTIME_SESSION_BUSY`，不再双建/泄漏外部会话；
+  - G4/V6：`releaseSession`/`dispose` 可中断在途初始化，关闭已创建的 runtime 会话并清理绑定，不再把已释放桥的 URL 固化进会话；
+  - bridge 启动失败映射为 `RUNTIME_TOOL_BRIDGE_UNAVAILABLE` 后不占位，下一次可重试；
+  - V15/G19：runtime 错误码统一归一化为 `RUNTIME_*` 家族（如 `CAPABILITY_UNSUPPORTED` → `RUNTIME_CAPABILITY_UNSUPPORTED`）；
+  - V23：权限 fallback 仅优先 `reject_once`；`reject_always` 仅当它是唯一选项时使用，避免把一次性拒绝升级成持久拒绝；
+  - M1c：会话绑定新增有界 `instructionIds`；转发成功的 DSH 用户全局指令 ID 持久化，恢复/重启后不重复注入；无 id 的兜底键改为内容 SHA-256 摘要，最多保存 128 条；
+  - release 期间不再在 finally 中把已删除会话重新写回绑定。
+- `dsh-runtime-acp`：
+  - V7：`selectModel` 在写入模型前预检 `thought_level` 选项，effort 不受支持时不再先改模型再抛错；模型写入成功后立即同步 `state.session.model`，失败状态可如实反映；不传 effort 切模型时清除旧 effort，避免状态漂移。
+- `dsh-agent-catalog`：
+  - V16：`unregister` 各步与 `scheduleReconcile` 隔离失败并记录日志，单个清理异常不再毒化 reconcile 队列；
+  - V24：owner RPC 注册失败记录日志；provider 枚举失败时拒绝保存 Agent（fail-closed），不再跳过冲突检查；
+  - M1c：`AgentSessionBindingStore` 校验/保存/读取可选 `instructionIds`（最多 128 条、每条 1..512 字符）。
+- `dsh-agent-tool-bridge`：
+  - 通用只读工具协议：`startToolBridgeServer` 接受只读 `ToolBridgeTool` 声明；`startSkillsMcpServer` 成为首个 adapter；拒绝 `readOnly !== true`、重复或非法名称；
+  - V18/G13：意外后端错误只返回泛化文案 `The tool call failed.`，内部通过 `onError`（默认 stderr）记录；受控 `ToolBridgeError` 才向外部暴露稳定可读消息；500 不再回显异常详情；
+  - V19：默认最多 8 个并发请求（可配置），超出返回 HTTP 429/-32000；请求体上限 1 MiB 且按 `Content-Length` 预检返回 413/-32600；
+  - V21/V22：校验 `jsonrpc: '2.0'`、method、id 类型与 `mcp-session-id`；initialize 始终返回服务器支持的 `2025-11-25`；未知工具/非对象参数返回 -32602；通知 `notifications/cancelled` 按 requestId 中止在途工具，响应 -32800；超时即使工具忽略 signal 也返回 `The tool call timed out.`；
+  - close 幂等、共享关闭 Promise、中止在途控制器；错误日志与 UTF-16 代理对安全截断保持。
+- `dsh-agent-catalog` skills 桥：
+  - G6/V8：读取已加载的 `@deepseek-ai/dsh-tool-skill` consumer 配置的 `excludedSkills`（取并集、fail-closed），并在模型/列表/加载判定中镜像 `usable()` 的资源主机亲和过滤（`toolExecHosts.allowHostSwitch === false` 时仅允许无资源/URL/同 host directory）；
+  - V30：`workingDirectory.host()` 失败不再吞掉；已知不可用状态抛受控 `ToolBridgeError`，不泄露内部 `dshSessionId`；无 id 兜底指令键摘要化。
+
+### 新增门禁与测试
+
+- M2：`pnpm-workspace.yaml`、`pnpm-lock.yaml` 与 devDependencies/peer 对齐 DSH `0.3.0-rc.3`（不再有 rc.2 残留）；ACP SDK 仍为 `2.15.0`、Cordis `4.2.x`、Schemastery `3.20.x`、zod `4.x`。
+- H4/M3：新增 `scripts/compat-probe.mjs`（`pnpm run compat:probe`，并纳入 `workspace.mjs verify`）；核验开发包版本、核心 API、ACP SDK 版本；在可读取安装目录（如通过应用内置 Node）时核验运行中 DSH 版本和 `dsh-tool-skill` 可见性约定。
+- M5：新增 `scripts/smoke-capabilities.mjs`（`pnpm run smoke:capabilities`）：进程内真实 ACP SDK Agent + 真实 skills 桥 + `AcpAgentRuntime`，验证 MCP 初始化/工具发现/列表/加载、图片 block、连接关闭后的自动重连/resume/重新附桥。
+- 测试由 85 增至 **101**（+16）：
+  - `agent-tool-bridge` 3→9：协议形状、413、429 并发、忽略 signal 的超时、requestId 取消、通用只读工具/错误卫生；
+  - `runtime-acp` 14→16：无 effort 模型不半应用、异构能力矩阵；
+  - `runtime-llm` 22→29：指令去重跨实例持久化、并发初始化、初始化期间释放、桥失败重试、错误码归一、持久拒绝策略；
+  - `agent-catalog` 20→21：并发写之外的 provider 校验 fail-closed；skills 测试新增 excludedSkills/可用性过滤；
+  - 版本与 staging 断言更新到 0.1.6。
+
+### 预研与文档
+
+- 新增 [docs/design/v0.2-native-integration.md](docs/design/v0.2-native-integration.md)：对照 `dsh-acp-adapter` native-reuse 与 DSH 0.3.0-rc.3，结论是 v0.1.6 沿用 LLM provider seam，v0.2 启动时间盒原生深度接入预研，并给出 Go/No-Go 与产出标准。
+- 更新产品理念/竞品参照记录、架构取舍、README、验收清单、各包 README 与 [docs/execution-record-v0.1.6.md](docs/execution-record-v0.1.6.md)。
+
+### 已知限制
+
+- 仍只做只读工具桥与 LLM provider seam：无通用 DSH 工具执行、写入/命令、subagent/team/goal 桥、外部 Agent 原生工具卡/计划投影、真实 fork/handoff/侧聊或运行中控制；
+- skill 相对资源不桥接；skills 正文会进入外部 Agent 模型上下文（含云端模型）；`excludedSkills` 取当前加载 consumer 并集，若同一 Agent 实际仅属于某个更窄 consumer，可能过度过滤（fail-closed）；
+- V29 的“手工持有迭代器且不消费/不 return 时 generator 清理”仍依赖调用方 for-await 语义；a11y/i18n、CI、真实 GUI 与多模型回归待后续；
+- 原 `smoke:deveco` 仍为手工基础文本冒烟，未扩展为真实 CLI 全能力回归。
+
 ## [0.1.5] - 2026-12-17
 
 内部开发检查点（非正式发布）。本版本把 v0.1.4 的“上下文融合”推进到“DSH 能力融合”的第一步：按会话、默认关闭的只读 DSH skills MCP 桥。

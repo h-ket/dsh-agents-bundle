@@ -3,6 +3,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import type { RuntimeMcpServer } from 'dsh-agent-runtime'
 import {
   startSkillsMcpServer,
+  ToolBridgeError,
   type SkillBridgeBackend,
   type SkillBridgeDefinition,
   type SkillBridgeSummary,
@@ -20,7 +21,12 @@ interface DshSkillLike {
   readonly path?: unknown
   readonly content?: unknown
   readonly invocation?: { readonly modelInvocable?: unknown } | undefined
+  readonly resourceBase?:
+    | { readonly kind?: unknown; readonly host?: unknown }
+    | undefined
 }
+
+const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 interface DshSkillsServiceLike {
   list(options: Record<string, unknown>): Promise<readonly DshSkillLike[]>
@@ -70,7 +76,7 @@ function requireSkillsService(ctx: Context): DshSkillsServiceLike {
     get(name: string, required?: boolean): unknown
   }).get('skills', false) as DshSkillsServiceLike | undefined
   if (skills === undefined || typeof skills.list !== 'function' || typeof skills.get !== 'function') {
-    throw new Error('DSH skills service is unavailable')
+    throw new ToolBridgeError('DSH skills service is unavailable.')
   }
   return skills
 }
@@ -85,18 +91,16 @@ async function skillLookupFor(
   }).get('agents', false) as DshAgentsServiceLike | undefined
   const agent = agents?.get?.(SessionId(dshSessionId))
   if (agent === undefined) {
-    throw new Error(`DSH session ${dshSessionId} is not active`)
+    throw new ToolBridgeError('The DSH session is no longer active.')
   }
   const workingDirectory = (ctx as unknown as {
     get(name: string, required?: boolean): unknown
   }).get('workingDirectory', false) as DshWorkingDirectoryLike | undefined
   let host: { readonly cwd?: unknown; readonly id?: unknown } | undefined
   if (typeof workingDirectory?.host === 'function') {
-    try {
-      host = workingDirectory.host(agent.session)
-    } catch {
-      host = undefined
-    }
+    // DSH's own skill tool lets a host lookup failure propagate instead of
+    // silently changing the visible skill set.
+    host = workingDirectory.host(agent.session)
   }
   if (host !== undefined && typeof host.cwd === 'string' && typeof host.id === 'string') {
     return { cwd: host.cwd, host: host.id, signal, scope: agent }
@@ -107,9 +111,66 @@ async function skillLookupFor(
   }
   const cwd = resolveDshCwd(ctx, dshSessionId)
   if (cwd === undefined) {
-    throw new Error(`working directory for DSH session ${dshSessionId} is unavailable`)
+    throw new ToolBridgeError('The DSH working directory is unavailable.')
   }
   return { cwd, signal, scope: agent }
+}
+
+/**
+ * DSH's skill tool filters out entries whose resource directory lives on a
+ * different host while host switching is disabled. Mirror that policy here.
+ */
+function isSkillUsable(
+  ctx: Context,
+  lookup: Record<string, unknown>,
+  skill: DshSkillLike,
+): boolean {
+  if (typeof lookup.host !== 'string') return true
+  const toolExecHosts = (ctx as unknown as {
+    get(name: string, required?: boolean): unknown
+  }).get('toolExecHosts', false) as { readonly allowHostSwitch?: unknown } | undefined
+  if (toolExecHosts?.allowHostSwitch !== false) return true
+  const base = skill.resourceBase
+  if (base === undefined || base.kind === 'url') return true
+  return base.kind === 'directory' && base.host === lookup.host
+}
+
+/**
+ * Best-effort read of the active dsh-tool-skill consumer's `excludedSkills`.
+ * The base bundle may mount the consumer in multiple loader subtrees (one per
+ * preset); applying the union is fail-closed: a skill excluded by any loaded
+ * consumer is not offered through the bridge.
+ */
+function excludedSkillsFor(ctx: Context): ReadonlySet<string> {
+  const excluded = new Set<string>()
+  const loader = (ctx as unknown as {
+    get(name: string, required?: boolean): unknown
+  }).get('loader', false) as
+    | { entries?: () => Iterable<{ options?: { name?: unknown; config?: unknown }; fiber?: { config?: unknown } }> }
+    | undefined
+  if (typeof loader?.entries !== 'function') return excluded
+  let entries: Iterable<{ options?: { name?: unknown; config?: unknown }; fiber?: { config?: unknown } }>
+  try {
+    entries = loader.entries()
+  } catch {
+    return excluded
+  }
+  for (const entry of entries) {
+    const name = entry.options?.name
+    if (typeof name !== 'string'
+      || (name !== '@deepseek-ai/dsh-tool-skill'
+        && name !== 'dsh-tool-skill'
+        && !name.endsWith('/dsh-tool-skill'))) continue
+    for (const config of [entry.options?.config, entry.fiber?.config]) {
+      if (config === null || typeof config !== 'object') continue
+      const raw = (config as { excludedSkills?: unknown }).excludedSkills
+      if (!Array.isArray(raw)) continue
+      for (const value of raw) {
+        if (typeof value === 'string' && SKILL_NAME_PATTERN.test(value)) excluded.add(value)
+      }
+    }
+  }
+  return excluded
 }
 
 /**
@@ -127,13 +188,16 @@ export async function startDshSkillsBridge(
     async list(signal) {
       const skills = requireSkillsService(ctx)
       const lookup = await skillLookupFor(ctx, dshSessionId, signal)
+      const excluded = excludedSkillsFor(ctx)
       if (typeof skills.snapshot === 'function') {
         const snapshot = await skills.snapshot(lookup)
         return {
           skills: Array.isArray(snapshot.skills)
             ? snapshot.skills.flatMap((skill) => {
                 const summary = summaryOf(skill)
-                return summary === undefined ? [] : [summary]
+                return summary === undefined || excluded.has(summary.name) || !isSkillUsable(ctx, lookup, skill)
+                  ? []
+                  : [summary]
               })
             : [],
           complete: snapshot.complete === true,
@@ -143,7 +207,9 @@ export async function startDshSkillsBridge(
       return {
         skills: entries.flatMap((skill) => {
           const summary = summaryOf(skill)
-          return summary === undefined ? [] : [summary]
+          return summary === undefined || excluded.has(summary.name) || !isSkillUsable(ctx, lookup, skill)
+            ? []
+            : [summary]
         }),
         complete: true,
       }
@@ -151,8 +217,9 @@ export async function startDshSkillsBridge(
     async load(name, signal) {
       const skills = requireSkillsService(ctx)
       const lookup = await skillLookupFor(ctx, dshSessionId, signal)
+      if (excludedSkillsFor(ctx).has(name)) return undefined
       const skill = await skills.get(name, lookup)
-      if (skill === undefined) return undefined
+      if (skill === undefined || !isSkillUsable(ctx, lookup, skill)) return undefined
       return definitionOf(skill)
     },
   }

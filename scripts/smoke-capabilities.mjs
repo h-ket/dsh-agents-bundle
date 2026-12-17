@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict'
+import { agent, methods } from '@agentclientprotocol/sdk'
+import { startDshSkillsBridge } from 'dsh-agent-catalog'
+import { AcpAgentRuntime, InProcessAcpTransport } from 'dsh-runtime-acp'
+
+const cwd = process.cwd()
+const smokeSkill = {
+  name: 'smoke-skill',
+  description: 'Smoke capability skill',
+  whenToUse: 'When the persistent capability smoke runs',
+  source: 'project-dsh',
+  provider: 'filesystem',
+  invocation: { modelInvocable: true, userInvocable: true },
+  content: 'SMOKE-SKILL-CONTENT',
+}
+
+const context = {
+  get(name) {
+    if (name === 'agents') return { get: () => ({ session: {} }) }
+    if (name === 'workingDirectory') {
+      return { host: () => ({ cwd, id: 'local' }) }
+    }
+    if (name === 'skills') {
+      return {
+        async snapshot() { return { skills: [smokeSkill], complete: true } },
+        async list() { return [smokeSkill] },
+        async get(name) { return name === smokeSkill.name ? smokeSkill : undefined },
+      }
+    }
+    if (name === 'loader') return { *entries() {} }
+    if (name === 'toolExecHosts') return { allowHostSwitch: false }
+    return undefined
+  },
+}
+
+async function mcpCall(url, body) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const text = await response.text()
+  assert.equal(response.status, 200, `MCP HTTP status was ${response.status}: ${text}`)
+  return JSON.parse(text)
+}
+
+const state = {
+  currentServers: undefined,
+  resumeCount: 0,
+  prompts: [],
+}
+const app = agent({ name: 'smoke-acp' })
+  .onRequest(methods.agent.initialize, () => ({
+    protocolVersion: 1,
+    agentCapabilities: {
+      loadSession: true,
+      promptCapabilities: { image: true },
+      mcpCapabilities: { http: true, sse: false },
+      sessionCapabilities: { resume: {} },
+    },
+    agentInfo: { name: 'Smoke ACP Agent', version: '1.0.0' },
+    authMethods: [],
+  }))
+  .onRequest(methods.agent.session.new, (request) => {
+    state.currentServers = request.params.mcpServers
+    return {
+      sessionId: 'smoke-session',
+      modes: {
+        currentModeId: 'default',
+        availableModes: [{ id: 'default', name: 'Default' }],
+      },
+      configOptions: [],
+    }
+  })
+  .onRequest(methods.agent.session.resume, (request) => {
+    state.resumeCount += 1
+    state.currentServers = request.params.mcpServers
+    return {
+      modes: {
+        currentModeId: 'default',
+        availableModes: [{ id: 'default', name: 'Default' }],
+      },
+      configOptions: [],
+    }
+  })
+  .onRequest(methods.agent.session.prompt, async (request) => {
+    const blocks = request.params.prompt
+    const text = blocks
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text)
+      .join('')
+    state.prompts.push(text)
+    let reply
+    if (text.includes('image')) {
+      assert.ok(blocks.some((block) => block.type === 'image' && block.data === 'aW1hZ2U='))
+      reply = 'IMAGE-SMOKE-OK'
+    } else {
+      const server = state.currentServers?.find((entry) => entry.name === 'dsh')
+      assert.ok(server?.url, 'session/new or resume did not carry the DSH MCP bridge')
+      const initialize = await mcpCall(server.url, {
+        jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' },
+      })
+      assert.equal(initialize.result.protocolVersion, '2025-11-25')
+      const list = await mcpCall(server.url, { jsonrpc: '2.0', id: 2, method: 'tools/list' })
+      assert.deepEqual(list.result.tools.map((tool) => tool.name), ['skills_list', 'skills_load'])
+      const catalog = await mcpCall(server.url, {
+        jsonrpc: '2.0', id: 3, method: 'tools/call',
+        params: { name: 'skills_list', arguments: {} },
+      })
+      assert.match(catalog.result.content[0].text, /smoke-skill/)
+      const loaded = await mcpCall(server.url, {
+        jsonrpc: '2.0', id: 4, method: 'tools/call',
+        params: { name: 'skills_load', arguments: { name: 'smoke-skill' } },
+      })
+      assert.match(loaded.result.content[0].text, /SMOKE-SKILL-CONTENT/)
+      reply = text.includes('reconnect') ? 'RECONNECT-SKILL-SMOKE-OK' : 'SKILL-SMOKE-OK'
+    }
+    await request.client.notify(methods.client.session.update, {
+      sessionId: request.params.sessionId,
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: reply },
+      },
+    })
+    return { stopReason: 'end_turn' }
+  })
+  .onRequest(methods.agent.session.close, () => ({}))
+  .onNotification(methods.agent.session.cancel, () => {})
+
+const bridge = await startDshSkillsBridge(context, 'smoke-session', { token: 'smoke-bridge-token' })
+const runtime = new AcpAgentRuntime({
+  id: 'smoke-acp',
+  displayName: 'Smoke ACP Agent',
+  transport: new InProcessAcpTransport(app),
+})
+
+async function collect(input) {
+  const events = []
+  for await (const event of runtime.prompt('smoke-session', input)) events.push(event)
+  return events
+}
+
+try {
+  const session = await runtime.createSession({ cwd, mcpServers: bridge.mcpServers })
+  assert.equal(session.id, 'smoke-session')
+  const skillEvents = await collect({ text: 'check bridge' })
+  assert.ok(skillEvents.some((event) => event.type === 'text/delta' && event.text === 'SKILL-SMOKE-OK'))
+  const imageEvents = await collect({
+    text: 'check image',
+    parts: [
+      { type: 'text', text: 'check image' },
+      { type: 'image', data: 'aW1hZ2U=', mediaType: 'image/png', name: 'smoke.png' },
+    ],
+  })
+  assert.ok(imageEvents.some((event) => event.type === 'text/delta' && event.text === 'IMAGE-SMOKE-OK'))
+
+  runtime.connection.close()
+  assert.equal((await runtime.health()).status, 'unavailable')
+  const reconnectEvents = await collect({ text: 'check bridge after reconnect' })
+  assert.ok(reconnectEvents.some((event) => event.type === 'text/delta'
+    && event.text === 'RECONNECT-SKILL-SMOKE-OK'))
+  assert.ok(state.resumeCount >= 1)
+  assert.ok(state.currentServers?.some((entry) => entry.name === 'dsh' && entry.type === 'http'))
+
+  console.log('Capability smoke: OK')
+  console.log(JSON.stringify({
+    checks: [
+      'DSH skills bridge exposes read-only tools through ACP session-scoped HTTP MCP',
+      'skills_list and skills_load return session skills and content',
+      'image parts reach an image-capable ACP agent',
+      'connection loss reconnects, resumes and re-attaches the MCP bridge',
+    ],
+    prompts: state.prompts.length,
+    resumes: state.resumeCount,
+  }, null, 2))
+} finally {
+  await runtime.dispose().catch(() => {})
+  await bridge.close().catch(() => {})
+}

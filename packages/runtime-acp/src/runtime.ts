@@ -677,6 +677,13 @@ export class AcpAgentRuntime implements AgentRuntime {
         `ACP session ${sessionId} does not expose a model configuration`,
       )
     }
+    if (reasoningEffort !== undefined
+      && selectConfigOption(state.configOptions, 'thought_level') === undefined) {
+      throw new AgentRuntimeError(
+        'CAPABILITY_UNSUPPORTED',
+        `ACP session ${sessionId} does not expose a reasoning effort configuration`,
+      )
+    }
     const connection = await this.ensureSessionAttached(state)
     const response = await connection.agent.request(methods.agent.session.setConfigOption, {
       sessionId,
@@ -684,6 +691,15 @@ export class AcpAgentRuntime implements AgentRuntime {
       value: modelId,
     })
     state.configOptions = response.configOptions
+    const modelOptions = modelsFromConfigOptions(response.configOptions)
+    if (modelOptions !== undefined) {
+      this.currentDescriptor = { ...this.currentDescriptor, models: modelOptions }
+    }
+    // Record the applied model before attempting the optional effort write.
+    // If the effort request fails, callers can still see the model that is
+    // actually active instead of retrying a stale previous model forever.
+    const { reasoningEffort: _previousEffort, ...sessionWithoutEffort } = state.session
+    state.session = { ...sessionWithoutEffort, model: modelId }
     if (reasoningEffort !== undefined) {
       const effortOption = selectConfigOption(state.configOptions, 'thought_level')
       if (effortOption === undefined) {
@@ -698,18 +714,11 @@ export class AcpAgentRuntime implements AgentRuntime {
         value: reasoningEffort,
       })
       state.configOptions = effortResponse.configOptions
-    }
-    const models = modelsFromConfigOptions(response.configOptions)
-    const effortModels = modelsFromConfigOptions(state.configOptions)
-    if (effortModels !== undefined) {
-      this.currentDescriptor = { ...this.currentDescriptor, models: effortModels }
-    } else if (models !== undefined) {
-      this.currentDescriptor = { ...this.currentDescriptor, models }
-    }
-    state.session = {
-      ...state.session,
-      model: modelId,
-      ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+      const effortModels = modelsFromConfigOptions(state.configOptions)
+      if (effortModels !== undefined) {
+        this.currentDescriptor = { ...this.currentDescriptor, models: effortModels }
+      }
+      state.session = { ...state.session, reasoningEffort }
     }
   }
 
