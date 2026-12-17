@@ -190,6 +190,7 @@ async function activateAcpAgent(
       : { contextWindow: definition.modelContextWindow }),
     resolveCwd: context.resolveCwd,
     resolvePermission: context.resolvePermission,
+    ...(context.resolveImage === undefined ? {} : { resolveImage: context.resolveImage }),
     ...(context.sessionBindings === undefined
       ? {}
       : {

@@ -2122,6 +2122,7 @@ window.__ModuleLoader__.load({
 
     return {
       __test: {
+        localeDictionaries: AGENT_LOCALE_DICTIONARIES,
         createCatalogStore,
         deriveView,
         chooseNativeSelection,

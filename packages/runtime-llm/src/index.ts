@@ -12,6 +12,8 @@ import type {
   AgentRuntime,
   RuntimeEvent,
   RuntimePermissionOption,
+  RuntimePromptInput,
+  RuntimePromptPart,
   RuntimeReasoning,
   RuntimeSession,
 } from 'dsh-agent-runtime'
@@ -58,6 +60,28 @@ export type RuntimeLlmPermissionHandler = (
   context: RuntimeLlmPermissionContext,
 ) => Promise<string | undefined> | string | undefined
 
+/** Structural subset of a DSH image attachment reference. */
+export interface RuntimeLlmImageAttachment {
+  readonly attachmentId: string
+  readonly mediaType: string
+  readonly name?: string
+  readonly bytes?: number
+  readonly width?: number
+  readonly height?: number
+}
+
+/** Image bytes resolved for one runtime prompt, encoded as canonical base64. */
+export interface RuntimeLlmResolvedImage {
+  readonly data: string
+  readonly mediaType: string
+}
+
+/** Optional DSH attachment-store bridge used to forward retained images. */
+export type RuntimeLlmImageResolver = (
+  attachment: RuntimeLlmImageAttachment,
+  signal?: AbortSignal,
+) => Promise<RuntimeLlmResolvedImage | undefined> | RuntimeLlmResolvedImage | undefined
+
 /**
  * Durable link between one DSH session and one external runtime session.
  * The binding contains no user content or credentials; `fingerprint` only
@@ -101,6 +125,8 @@ export interface AgentRuntimeLlmAdapterOptions {
   readonly sessionBindings?: RuntimeLlmSessionBindingStore
   /** Launch-configuration identity; bindings from another fingerprint are not resumed. */
   readonly sessionFingerprint?: string
+  /** Optional retained-image resolver; enables image input and forwarding. */
+  readonly resolveImage?: RuntimeLlmImageResolver
 }
 
 interface RouteEntry {
@@ -119,6 +145,8 @@ interface SessionEntry {
   /** Runtime-side model id; null means the runtime's current model is left alone. */
   runtimeModelId: string | null
   reasoningEffort?: string
+  /** Instruction-context messages already forwarded into this runtime session. */
+  instructionIds: Set<string>
   busy: boolean
 }
 
@@ -154,29 +182,273 @@ function asLlmError(error: unknown, fallbackCode: string): LlmError {
   return runtimeFailure(code, message, error)
 }
 
+function isDirectUserMessage(message: RequestMessage): boolean {
+  if (message.role !== 'user') return false
+  if (!('source' in message)) return true
+  const source = message.source as unknown as { readonly kind?: unknown } | undefined
+  return source?.kind === 'user'
+}
+
+function hasDirectPromptContent(message: RequestMessage): boolean {
+  let hasText = false
+  for (const block of message.content) {
+    if (block.type === 'text' && block.text.trim().length > 0) hasText = true
+    else if (block.type === 'image') return true
+  }
+  return hasText
+}
+
+/** Durable workspace-instruction context that DSH injects as user-role context. */
+function instructionContextKey(message: RequestMessage): string | undefined {
+  if (message.role !== 'user' || !('source' in message)) return undefined
+  const source = (message.source ?? undefined) as unknown as
+    | { readonly form?: unknown }
+    | undefined
+  if (source?.form !== 'instructions') return undefined
+  if ('id' in message && typeof message.id === 'string') return `id:${message.id}`
+  return `content:${JSON.stringify(message.content)}`
+}
+
+function messageText(
+  content: RequestMessage['content'],
+  separator: string,
+): string {
+  const pieces: string[] = []
+  for (const block of content) {
+    if (block.type === 'text') pieces.push(block.text)
+    else if (block.type === 'image') pieces.push(block.offloaded === true ? '[image omitted]' : '[image]')
+  }
+  return pieces.join(separator)
+}
+
+const INSTRUCTION_HEADING_PREFIXES = [
+  'Instructions from: ',
+  'Additional instructions from: ',
+  'Updated instructions from: ',
+  'Instructions removed: ',
+] as const
+
+interface InstructionChangeLike {
+  readonly action?: unknown
+  readonly scope?: unknown
+  readonly path?: unknown
+}
+
+function isUserGlobalInstructionScope(scope: unknown): boolean {
+  if (typeof scope !== 'string') return false
+  const separator = scope.indexOf('\u0000')
+  const directory = separator < 0 ? scope : scope.slice(0, separator)
+  if (directory === 'user-global' || directory === 'agents-global') return true
+  // Execution-host home scopes are absolute directories; project scopes are
+  // relative (or explicitly escaped relative) directories.
+  return directory.startsWith('/')
+    || directory.startsWith('\\')
+    || /^[A-Za-z]:[\\/]/.test(directory)
+}
+
 /**
- * The newest direct user message in DSH's projected request. Generated
- * runtime-context and other sourced user-role messages are not sent as prompts.
+ * Split a DSH-rendered instruction context into its preamble, one textual
+ * section per structured change, and the closing reminder suffix. Returns
+ * undefined when the rendered text cannot be matched reliably to the changes,
+ * in which case the caller keeps the original message.
  */
-function lastUserText(messages: readonly RequestMessage[]): string | undefined {
+function splitRenderedInstructionSections(
+  text: string,
+  changes: readonly InstructionChangeLike[],
+): { preamble: string; sections: string[]; suffix: string } | undefined {
+  const closeSuffix = '\n</system-reminder>'
+  const suffix = text.endsWith(closeSuffix) ? closeSuffix : ''
+  const body = suffix === '' ? text : text.slice(0, -suffix.length)
+  const lines = body.split('\n')
+  const starts: number[] = []
+  let offset = 0
+  const positions: Array<{ line: string; start: number }> = []
+  for (const line of lines) {
+    positions.push({ line, start: offset })
+    offset += line.length + 1
+  }
+  let searchFrom = 0
+  for (const change of changes) {
+    if (typeof change.path !== 'string' || change.path.length === 0) return undefined
+    let found = -1
+    for (let index = searchFrom; index < positions.length; index += 1) {
+      const line = positions[index]?.line ?? ''
+      for (const prefix of INSTRUCTION_HEADING_PREFIXES) {
+        if (!line.startsWith(prefix)) continue
+        const rest = line.slice(prefix.length)
+        if (rest === change.path || rest.startsWith(`${change.path} on host `)) {
+          found = index
+          break
+        }
+      }
+      if (found >= 0) break
+    }
+    if (found < 0) return undefined
+    starts.push(positions[found]!.start)
+    searchFrom = found + 1
+  }
+  const firstStart = starts[0]
+  if (firstStart === undefined) return undefined
+  const sections: string[] = []
+  for (let index = 0; index < starts.length; index += 1) {
+    const start = starts[index]!
+    const end = index + 1 < starts.length ? starts[index + 1]! : body.length
+    sections.push(body.slice(start, end))
+  }
+  return { preamble: body.slice(0, firstStart), sections, suffix }
+}
+
+/**
+ * DSH workspace instructions contain both its user-global chain and project
+ * AGENTS.md/CLAUDE.md files. External coding agents generally load project
+ * instructions themselves, so only the DSH-specific user-global chain is
+ * forwarded. Unknown or malformed context is forwarded unchanged.
+ */
+function instructionContextText(message: RequestMessage): string {
+  const text = messageText(message.content, '\n\n')
+  if (!('source' in message)) return text
+  const source = (message.source ?? undefined) as unknown as
+    | { readonly kind?: unknown; readonly changes?: unknown }
+    | undefined
+  if (source?.kind !== 'agent-instructions' || !Array.isArray(source.changes)
+    || source.changes.length === 0) return text
+  const changes = source.changes as InstructionChangeLike[]
+  const globalFlags = changes.map((change) => isUserGlobalInstructionScope(change.scope))
+  if (globalFlags.every(Boolean)) return text
+  if (globalFlags.every((flag) => !flag)) return ''
+  const split = splitRenderedInstructionSections(text, changes)
+  if (split === undefined) return text
+  const kept = split.sections.filter((_section, index) => globalFlags[index])
+  if (kept.length === 0) return ''
+  return `${split.preamble}${kept.join('')}${split.suffix}`
+}
+
+interface BuiltPromptInput {
+  readonly input: RuntimePromptInput
+  readonly contextIds: readonly string[]
+}
+
+/**
+ * Build the next external prompt from DSH's projected request:
+ * - the newest direct user message, including retained images in order;
+ * - any unseen workspace-instruction context messages. Instruction context
+ *   is forwarded once per runtime session; a resumed session replays the
+ *   current instruction context once, after which its ids are remembered.
+ */
+async function buildPromptInput(
+  messages: readonly RequestMessage[],
+  entry: SessionEntry,
+  resolveImage: RuntimeLlmImageResolver | undefined,
+  signal: AbortSignal | undefined,
+): Promise<BuiltPromptInput | undefined> {
+  let directIndex = -1
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
-    if (message === undefined || message.role !== 'user') continue
-    const source = 'source' in message ? message.source : undefined
-    if (source !== undefined && source.kind !== 'user') continue
-    const text = message.content
-      .flatMap((block) => block.type === 'text' ? [block.text] : [])
-      .join('')
-    if (text.trim().length > 0) return text
+    if (message !== undefined && isDirectUserMessage(message) && hasDirectPromptContent(message)) {
+      directIndex = index
+      break
+    }
   }
-  return undefined
+  if (directIndex < 0) return undefined
+  const direct = messages[directIndex] as RequestMessage
+
+  const pendingContexts: Array<{ readonly index: number; readonly key: string; readonly text: string }> = []
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index]
+    if (message === undefined) continue
+    const key = instructionContextKey(message)
+    if (key === undefined || entry.instructionIds.has(key)) continue
+    pendingContexts.push({ index, key, text: instructionContextText(message) })
+  }
+  const prefixText = pendingContexts
+    .filter((context) => context.index < directIndex && context.text.trim().length > 0)
+    .map((context) => context.text)
+    .join('\n\n')
+  const suffixText = pendingContexts
+    .filter((context) => context.index > directIndex && context.text.trim().length > 0)
+    .map((context) => context.text)
+    .join('\n\n')
+  const contextIds = pendingContexts.map((context) => context.key)
+
+  let directText = ''
+  let hasImage = false
+  const directParts: RuntimePromptPart[] = []
+  for (const block of direct.content) {
+    if (block.type === 'text') {
+      directText += block.text
+      directParts.push({ type: 'text', text: block.text })
+      continue
+    }
+    if (block.type !== 'image') continue
+    if (block.offloaded === true) {
+      directText += '[image omitted]'
+      directParts.push({ type: 'text', text: '[image omitted]' })
+      continue
+    }
+    if (resolveImage === undefined) {
+      throw runtimeFailure(
+        'RUNTIME_IMAGE_UNSUPPORTED',
+        'This external runtime route cannot receive image attachments.',
+      )
+    }
+    let resolved: RuntimeLlmResolvedImage | undefined
+    try {
+      resolved = await resolveImage(block.attachment, signal)
+    } catch (error) {
+      throw runtimeFailure(
+        'RUNTIME_IMAGE_UNAVAILABLE',
+        `Unable to read image attachment for the external runtime: ${errorMessage(error)}`,
+        error,
+      )
+    }
+    if (resolved === undefined) {
+      throw runtimeFailure(
+        'RUNTIME_IMAGE_UNAVAILABLE',
+        'The image attachment resolver returned no data for the external runtime.',
+      )
+    }
+    hasImage = true
+    directText += '[image]'
+    directParts.push({
+      type: 'image',
+      data: resolved.data,
+      mediaType: resolved.mediaType,
+      ...(block.attachment.name === undefined ? {} : { name: block.attachment.name }),
+    })
+  }
+
+  let fallbackText = directText
+  if (prefixText.length > 0) fallbackText = `${prefixText}\n\n${fallbackText}`
+  if (suffixText.length > 0) {
+    fallbackText = fallbackText.length > 0 ? `${fallbackText}\n\n${suffixText}` : suffixText
+  }
+  const input: RuntimePromptInput = { text: fallbackText }
+  if (hasImage) {
+    const parts: RuntimePromptPart[] = []
+    const pushText = (text: string): void => {
+      if (text.length === 0) return
+      const last = parts.at(-1)
+      if (last?.type === 'text') parts[parts.length - 1] = { type: 'text', text: last.text + text }
+      else parts.push({ type: 'text', text })
+    }
+    if (prefixText.length > 0) pushText(`${prefixText}\n\n`)
+    for (const part of directParts) {
+      if (part.type === 'text') pushText(part.text)
+      else parts.push(part)
+    }
+    if (suffixText.length > 0) pushText(parts.length > 0 ? `\n\n${suffixText}` : suffixText)
+    return {
+      input: { ...input, ...(parts.length === 0 ? {} : { parts }) },
+      contextIds,
+    }
+  }
+  return { input, contextIds }
 }
 
 function fallbackRejectOption(options: readonly RuntimePermissionOption[]): string | undefined {
   const reject = options.find((option) => option.kind === 'reject_once')
     ?? options.find((option) => option.kind === 'reject_always')
     ?? options.find((option) => option.kind?.startsWith('reject') === true)
-    ?? options.at(-1)
   return reject?.id
 }
 
@@ -311,11 +583,14 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
 
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     const route = await this.prepareRoute(provider)
+    const inputModalities = this.options.resolveImage === undefined
+      ? ['text'] as const
+      : ['text', 'image'] as const
     return route.models.map((model) => ({
       provider,
       id: model.id,
       name: model.name,
-      inputModalities: ['text'],
+      inputModalities,
       ...(model.description === undefined ? {} : { description: model.description }),
     }))
   }
@@ -323,11 +598,14 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
   override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
     const route = await this.prepareRoute(provider)
     const definition = route.models.find((entry) => entry.id === model)
+    const inputModalities = this.options.resolveImage === undefined
+      ? ['text'] as const
+      : ['text', 'image'] as const
     return {
       provider,
       id: model,
       name: definition?.name ?? model,
-      inputModalities: ['text'],
+      inputModalities,
       ...(definition?.description === undefined ? {} : { description: definition.description }),
       ...(definition?.reasoning === undefined
         ? {}
@@ -463,6 +741,7 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
             ...(restored.reasoningEffort === undefined
               ? {}
               : { reasoningEffort: restored.reasoningEffort }),
+            instructionIds: new Set<string>(),
             busy: false,
           }
         } else {
@@ -483,6 +762,7 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
             ...(targetReasoningEffort === undefined && created.reasoningEffort === undefined
               ? {}
               : { reasoningEffort: targetReasoningEffort ?? created.reasoningEffort }),
+            instructionIds: new Set<string>(),
             busy: false,
           }
           if (canPersist
@@ -554,13 +834,26 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
       throw asLlmError(error, 'RUNTIME_UNAVAILABLE')
     }
 
-    const text = lastUserText(options.messages)
-    if (text === undefined) {
-      entry.busy = false
-      throw runtimeFailure(
-        'RUNTIME_NO_USER_PROMPT',
-        'No direct user message was found to send to the external agent.',
+    let promptInput: RuntimePromptInput
+    let promptContextIds: readonly string[]
+    try {
+      const prompt = await buildPromptInput(
+        options.messages,
+        entry,
+        this.options.resolveImage,
+        options.signal,
       )
+      if (prompt === undefined) {
+        throw runtimeFailure(
+          'RUNTIME_NO_USER_PROMPT',
+          'No direct user message was found to send to the external agent.',
+        )
+      }
+      promptInput = prompt.input
+      promptContextIds = prompt.contextIds
+    } catch (error) {
+      entry.busy = false
+      throw asLlmError(error, 'RUNTIME_PROMPT_UNAVAILABLE')
     }
 
     let open: OpenBlock | undefined
@@ -568,14 +861,18 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
     let finish: FinishReason = { kind: 'stop' }
     let failed = false
     let completed = false
+    let sawRuntimeActivity = false
     const controller = new AbortController()
     const onAbort = () => controller.abort(options.signal?.reason)
     if (options.signal?.aborted) controller.abort(options.signal.reason)
     else options.signal?.addEventListener('abort', onAbort, { once: true })
 
     try {
-      const events = this.options.runtime.prompt(entry.runtimeSessionId, { text }, { signal: controller.signal })
+      const events = this.options.runtime.prompt(entry.runtimeSessionId, promptInput, { signal: controller.signal })
       for await (const event of events) {
+        if (event.type !== 'turn/start' && event.type !== 'turn/end' && event.type !== 'error') {
+          sawRuntimeActivity = true
+        }
         switch (event.type) {
           case 'text/delta': {
             if (event.text.length === 0) break
@@ -652,6 +949,14 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
     } finally {
       if (!completed) controller.abort('runtime LLM stream ended early')
       options.signal?.removeEventListener('abort', onAbort)
+      // ACP transports can turn a failed send into an error event plus
+      // turn/end. If the turn errored before any agent activity, keep the
+      // instruction context pending so the next prompt retries it. Once the
+      // agent produced any activity (or the turn did not end in error), the
+      // context was delivered and must not be duplicated later.
+      if (completed && (finish.kind !== 'error' || sawRuntimeActivity)) {
+        for (const contextId of promptContextIds) entry.instructionIds.add(contextId)
+      }
       entry.busy = false
     }
 

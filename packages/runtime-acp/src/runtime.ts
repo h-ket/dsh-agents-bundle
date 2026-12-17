@@ -47,7 +47,10 @@ interface AcpSessionState {
   session: RuntimeSession
   configOptions: readonly SessionConfigOption[]
   readonly queue: AsyncEventQueue<RuntimeEvent>
-  readonly pendingPermissions: Map<string, (optionId: string | undefined) => void>
+  readonly pendingPermissions: Map<string, {
+    readonly resolve: (optionId: string | undefined) => void
+    readonly options: ReadonlySet<string>
+  }>
   busy: boolean
   pump: Promise<void> | undefined
 }
@@ -156,6 +159,48 @@ function agentSupportsSessionResume(initialized: InitializeResponse | undefined)
   const resume = capabilities?.sessionCapabilities?.resume
   return (resume !== undefined && resume !== null && resume !== false)
     || capabilities?.loadSession === true
+}
+
+function agentSupportsPromptImages(initialized: InitializeResponse | undefined): boolean {
+  const capabilities = initialized?.agentCapabilities as
+    | { promptCapabilities?: { image?: boolean } }
+    | undefined
+  return capabilities?.promptCapabilities?.image === true
+}
+
+type AcpPromptBlock =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'image'; readonly data: string; readonly mimeType: string }
+
+function promptContent(
+  input: RuntimePromptInput,
+  supportsImages: boolean,
+): string | readonly AcpPromptBlock[] {
+  const parts = input.parts
+  if (parts === undefined || parts.length === 0) return input.text
+  const blocks: AcpPromptBlock[] = []
+  const appendText = (text: string): void => {
+    if (text.length === 0) return
+    const last = blocks.at(-1)
+    if (last?.type === 'text') {
+      blocks[blocks.length - 1] = { type: 'text', text: last.text + text }
+    } else {
+      blocks.push({ type: 'text', text })
+    }
+  }
+  for (const part of parts) {
+    if (part.type === 'text') {
+      appendText(part.text)
+    } else if (supportsImages) {
+      blocks.push({ type: 'image', data: part.data, mimeType: part.mediaType })
+    } else {
+      appendText(
+        `[Image${part.name === undefined ? '' : ` "${part.name}"`} omitted: the connected ACP agent does not accept image input.]`,
+      )
+    }
+  }
+  if (blocks.length === 0) return input.text
+  return blocks
 }
 
 /**
@@ -461,7 +506,10 @@ export class AcpAgentRuntime implements AgentRuntime {
     options?.signal?.addEventListener('abort', onAbort, { once: true })
 
     try {
-      const promptPromise = state.active.prompt(input.text)
+      const content = promptContent(input, agentSupportsPromptImages(this.initializeResponse))
+      const promptPromise = state.active.prompt(
+        content as unknown as Parameters<ActiveSession['prompt']>[0],
+      )
       promptPromise.catch((error: unknown) => {
         state.queue.push({
           type: 'error',
@@ -503,7 +551,7 @@ export class AcpAgentRuntime implements AgentRuntime {
     this.sessions.delete(sessionId)
     state.session = { ...state.session, status: 'closed' }
     state.queue.close()
-    for (const resolve of state.pendingPermissions.values()) resolve(undefined)
+    for (const pending of state.pendingPermissions.values()) pending.resolve(undefined)
     state.pendingPermissions.clear()
     state.active.dispose()
     if (this.connection !== undefined && !this.connection.signal.aborted) {
@@ -565,12 +613,18 @@ export class AcpAgentRuntime implements AgentRuntime {
 
   async respondPermission(sessionId: string, requestId: string, optionId: string): Promise<void> {
     const state = this.requireSession(sessionId)
-    const resolve = state.pendingPermissions.get(requestId)
-    if (!resolve) {
+    const pending = state.pendingPermissions.get(requestId)
+    if (!pending) {
       throw new AgentRuntimeError('PERMISSION_UNKNOWN', `no pending permission request ${requestId}`)
     }
+    if (!pending.options.has(optionId)) {
+      throw new AgentRuntimeError(
+        'INVALID_ARGUMENT',
+        `permission request ${requestId} did not offer option ${optionId}`,
+      )
+    }
     state.pendingPermissions.delete(requestId)
-    resolve(optionId)
+    pending.resolve(optionId)
   }
 
   async dispose(): Promise<void> {
@@ -581,7 +635,7 @@ export class AcpAgentRuntime implements AgentRuntime {
     await this.options.transport.close?.()
     for (const [sessionId, state] of this.sessions) {
       state.queue.close()
-      for (const resolve of state.pendingPermissions.values()) resolve(undefined)
+      for (const pending of state.pendingPermissions.values()) pending.resolve(undefined)
       state.pendingPermissions.clear()
       state.active.dispose()
       this.sessions.delete(sessionId)
@@ -607,7 +661,10 @@ export class AcpAgentRuntime implements AgentRuntime {
             kind: option.kind,
           }))
           const answer = new Promise<string | undefined>((resolve) => {
-            state.pendingPermissions.set(requestId, resolve)
+            state.pendingPermissions.set(requestId, {
+              resolve,
+              options: new Set(params.options.map((option) => option.optionId)),
+            })
           })
           state.queue.push({
             type: 'permission/request',

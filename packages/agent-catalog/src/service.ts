@@ -22,7 +22,12 @@ import {
   RESERVED_NATIVE_AGENT_ID,
 } from './types.js'
 import { acpAgentBackend } from './acp-backend.js'
-import { resolveDshCwd, resolveDshPermission } from './dsh-context.js'
+import {
+  canResolveDshImage,
+  resolveDshCwd,
+  resolveDshImage,
+  resolveDshPermission,
+} from './dsh-context.js'
 import { AgentSessionBindingStore } from './session-bindings.js'
 
 /** Base-class name for validation and RPC failures. */
@@ -536,10 +541,14 @@ export class AgentCatalogService extends Service {
   }
 
   private backendContext(): AgentBackendContext {
+    const imageResolverAvailable = canResolveDshImage(this.ownerContext)
     return {
       resolveCwd: (dshSessionId) => resolveDshCwd(this.ownerContext, dshSessionId),
       resolvePermission: (event, context) => resolveDshPermission(this.ownerContext, event, context),
       sessionBindings: this.sessionBindings,
+      ...(imageResolverAvailable
+        ? { resolveImage: (attachment, signal) => resolveDshImage(this.ownerContext, attachment, signal) }
+        : {}),
     }
   }
 

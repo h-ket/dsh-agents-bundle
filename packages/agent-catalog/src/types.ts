@@ -4,6 +4,7 @@ import type {
   RuntimeLlmModel,
   RuntimeLlmPermissionContext,
   RuntimeLlmPermissionEvent,
+  RuntimeLlmImageResolver,
   RuntimeLlmRoute,
   RuntimeLlmSessionBindingStore,
 } from 'dsh-runtime-llm'
@@ -78,6 +79,8 @@ export interface AgentBackendContext {
   ) => Promise<string | undefined> | string | undefined
   /** Optional durable session binding store for cross-restart resume. */
   readonly sessionBindings?: RuntimeLlmSessionBindingStore
+  /** Optional DSH attachment-store resolver for image prompt content. */
+  readonly resolveImage?: RuntimeLlmImageResolver
 }
 
 /** One activated agent's runtime, adapter, and DSH provider routes. */
