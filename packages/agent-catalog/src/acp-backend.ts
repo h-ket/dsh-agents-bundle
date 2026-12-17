@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
-import type { RuntimeCapability, RuntimeModel } from 'dsh-agent-runtime'
+import type { RuntimeCapability, RuntimeMcpServer, RuntimeModel } from 'dsh-agent-runtime'
 import { AcpAgentRuntime, StdioAcpTransport } from 'dsh-runtime-acp'
 import {
   AgentRuntimeLlmAdapter,
@@ -13,6 +13,7 @@ import type {
   AgentBackendContext,
   AgentBackendProbeResult,
   AgentDefinition,
+  AgentToolBridgeHandle,
 } from './types.js'
 
 const BASE_CAPABILITIES: readonly RuntimeCapability[] = [
@@ -182,6 +183,28 @@ async function activateAcpAgent(
     await discovery
   }
 
+  const toolBridges = new Map<string, Promise<AgentToolBridgeHandle>>()
+  const ensureMcpServers = async (
+    dshSessionId: string,
+  ): Promise<readonly RuntimeMcpServer[] | undefined> => {
+    if (currentDefinition.toolBridge !== 'skills') return undefined
+    if (context.openToolBridge === undefined) {
+      throw new Error('the DSH skills tool bridge is not available in this composition')
+    }
+    let pending = toolBridges.get(dshSessionId)
+    if (pending === undefined) {
+      pending = context.openToolBridge(dshSessionId)
+      toolBridges.set(dshSessionId, pending)
+    }
+    try {
+      const handle = await pending
+      return handle.mcpServers
+    } catch (error) {
+      if (toolBridges.get(dshSessionId) === pending) toolBridges.delete(dshSessionId)
+      throw error
+    }
+  }
+
   const adapter = new AgentRuntimeLlmAdapter({
     runtime,
     routes,
@@ -191,6 +214,9 @@ async function activateAcpAgent(
     resolveCwd: context.resolveCwd,
     resolvePermission: context.resolvePermission,
     ...(context.resolveImage === undefined ? {} : { resolveImage: context.resolveImage }),
+    ...(context.openToolBridge === undefined
+      ? {}
+      : { resolveMcpServers: ensureMcpServers }),
     ...(context.sessionBindings === undefined
       ? {}
       : {
@@ -224,9 +250,32 @@ async function activateAcpAgent(
         )
       }
     },
-    releaseSession: async (dshSessionId) => adapter.releaseSession(dshSessionId),
+    releaseSession: async (dshSessionId) => {
+      try {
+        await adapter.releaseSession(dshSessionId)
+      } finally {
+        const pending = toolBridges.get(dshSessionId)
+        toolBridges.delete(dshSessionId)
+        if (pending !== undefined) {
+          try {
+            await (await pending).close()
+          } catch {
+            // Bridge cleanup is best-effort.
+          }
+        }
+      }
+    },
     dispose: async () => {
       await adapter.dispose().catch(() => {})
+      const pendingBridges = [...toolBridges.values()]
+      toolBridges.clear()
+      await Promise.allSettled(pendingBridges.map(async (pending) => {
+        try {
+          await (await pending).close()
+        } catch {
+          // Bridge cleanup is best-effort.
+        }
+      }))
       await runtime.dispose().catch(() => {})
     },
   }

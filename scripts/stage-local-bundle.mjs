@@ -3,7 +3,9 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -24,6 +26,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const defaultOutRoot = join(root, 'dist', 'local')
 const packages = {
   'dsh-agent-runtime': 'runtime',
+  'dsh-agent-tool-bridge': 'agent-tool-bridge',
   'dsh-runtime-acp': 'runtime-acp',
   'dsh-runtime-llm': 'runtime-llm',
   'dsh-agent-catalog': 'agent-catalog',
@@ -39,6 +42,7 @@ const buildless = new Set(['dsh-agent-mode'])
  */
 const coreVendorPackages = [
   'dsh-agent-runtime',
+  'dsh-agent-tool-bridge',
   'dsh-runtime-acp',
   'dsh-runtime-llm',
   'dsh-agent-catalog',
@@ -95,6 +99,24 @@ function buildOutput(name) {
   return join(root, 'packages', directory, 'dist', 'index.js')
 }
 
+function newestMtime(directory) {
+  if (!existsSync(directory)) return 0
+  let newest = 0
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name)
+    if (entry.isDirectory()) {
+      newest = Math.max(newest, newestMtime(path))
+    } else {
+      try {
+        newest = Math.max(newest, statSync(path).mtimeMs)
+      } catch {
+        // Concurrent cleanup of a generated file should not mask a real stale check.
+      }
+    }
+  }
+  return newest
+}
+
 function validateBuildOutputs() {
   const missing = Object.keys(packages).filter((name) =>
     !buildless.has(name) && !existsSync(buildOutput(name)))
@@ -102,6 +124,24 @@ function validateBuildOutputs() {
     throw new Error(
       `Missing build outputs for ${missing.join(', ')}; run "node scripts/workspace.mjs build" first.`,
     )
+  }
+  for (const name of Object.keys(packages)) {
+    const source = join(root, 'packages', packages[name])
+    if (buildless.has(name)) {
+      const needed = ['index.js', 'client.js']
+      const absent = needed.filter((file) => !existsSync(join(source, file)))
+      if (absent.length > 0) {
+        throw new Error(`Missing buildless sources for ${name}: ${absent.join(', ')}`)
+      }
+      continue
+    }
+    const newestSource = newestMtime(join(source, 'src'))
+    const newestDist = newestMtime(join(source, 'dist'))
+    if (newestDist < newestSource) {
+      throw new Error(
+        `Stale build output for ${name}; run "node scripts/workspace.mjs build" before staging.`,
+      )
+    }
   }
 }
 
@@ -135,7 +175,7 @@ function vendorOne(name, vendorDir) {
   cpSync(join(source, 'package.json'), join(destination, 'package.json'))
   if (buildless.has(name)) {
     for (const file of ['index.js', 'client.js']) {
-      if (existsSync(join(source, file))) cpSync(join(source, file), join(destination, file))
+      cpSync(join(source, file), join(destination, file))
     }
   } else {
     cpSync(join(source, 'dist'), join(destination, 'dist'), { recursive: true })

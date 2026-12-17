@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-catalog",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Generic external-agent definitions, activation, provider routing, and management RPC for DSH Agents.",
   "type": "module",
   "main": "./dist/index.js",
@@ -17,7 +17,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test --test-isolation=none test/catalog.test.mjs",
+    "test": "node --test --test-isolation=none test/catalog.test.mjs test/session-bindings.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "license": "MIT",
@@ -27,6 +27,7 @@
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "~3.20.0",
+    "dsh-agent-tool-bridge": "workspace:*",
     "dsh-agent-runtime": "workspace:*",
     "dsh-runtime-acp": "workspace:*",
     "dsh-runtime-llm": "workspace:*"

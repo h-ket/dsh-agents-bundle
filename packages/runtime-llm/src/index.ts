@@ -11,6 +11,7 @@ import {
 import type {
   AgentRuntime,
   RuntimeEvent,
+  RuntimeMcpServer,
   RuntimePermissionOption,
   RuntimePromptInput,
   RuntimePromptPart,
@@ -127,6 +128,10 @@ export interface AgentRuntimeLlmAdapterOptions {
   readonly sessionFingerprint?: string
   /** Optional retained-image resolver; enables image input and forwarding. */
   readonly resolveImage?: RuntimeLlmImageResolver
+  /** Optional session-scoped MCP servers (for example a read-only skills bridge). */
+  readonly resolveMcpServers?: (
+    dshSessionId: string,
+  ) => Promise<readonly RuntimeMcpServer[] | undefined> | readonly RuntimeMcpServer[] | undefined
 }
 
 interface RouteEntry {
@@ -696,6 +701,21 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
             `The working directory for DSH session ${dshSessionId} is unavailable.`,
           )
         }
+        let mcpServers: readonly RuntimeMcpServer[] | undefined
+        if (this.options.resolveMcpServers !== undefined) {
+          try {
+            mcpServers = await this.options.resolveMcpServers(dshSessionId)
+          } catch (error) {
+            throw runtimeFailure(
+              'RUNTIME_TOOL_BRIDGE_UNAVAILABLE',
+              `The session tool bridge could not be started (${errorMessage(error)}).`,
+              error,
+            )
+          }
+        }
+        const mcpServerOption = mcpServers === undefined || mcpServers.length === 0
+          ? {}
+          : { mcpServers }
         const bindings = this.options.sessionBindings
         const fingerprint = this.options.sessionFingerprint
         const canPersist = bindings !== undefined && fingerprint !== undefined
@@ -714,7 +734,11 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
             const resume = this.options.runtime.resumeSession
             if (compatible && typeof resume === 'function') {
               try {
-                restored = await resume.call(this.options.runtime, stored.runtimeSessionId, { cwd })
+                restored = await resume.call(
+                  this.options.runtime,
+                  stored.runtimeSessionId,
+                  { cwd, ...mcpServerOption },
+                )
               } catch (error) {
                 const definitive = isDefinitiveResumeFailure(error)
                 if (definitive) await removeSessionBinding(bindings, dshSessionId)
@@ -747,6 +771,7 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
         } else {
           const created = await this.options.runtime.createSession({
             cwd,
+            ...mcpServerOption,
             ...(route.mode === undefined ? {} : { mode: route.mode }),
             ...(targetRuntimeModelId === null ? {} : { model: targetRuntimeModelId }),
             ...(targetReasoningEffort === undefined ? {} : { reasoningEffort: targetReasoningEffort }),

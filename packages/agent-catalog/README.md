@@ -15,12 +15,13 @@ The package has no DevEco-specific code.
   - `restoreDefaults()`: re-add missing package-default Agents without overwriting existing stored definitions;
   - `resetDefault(id)`: replace one modified package-default Agent with the currently registered package default, in place;
   - `idle()`: wait for queued reconciliation.
-- `AgentDefinition` and `AgentTemplate` types: id, name, protocol, launch (`command/args/cwd/env/shell`), modes (`label`, optional ACP mode id, provider id), default mode, capabilities, context window and model-discovery flag.
+- `AgentDefinition` and `AgentTemplate` types: id, name, protocol, launch (`command/args/cwd/env/shell`), modes (`label`, optional ACP mode id, provider id), default mode, capabilities, context window, model-discovery flag and `toolBridge?: 'off' | 'skills'` (default off).
 - `AgentBackend` interface: `probe()` and `activate()`. The built-in ACP backend wraps `dsh-runtime-acp` and `dsh-runtime-llm`; each activated agent gets one shared runtime and one provider route per mode.
 - The ACP backend supplies the runtime-LLM adapter with a `resolveImage` callback only when `ctx.attachments.readImage` is available; retained DSH image blocks become base64 prompt parts without writing Agent config. Without the service no resolver is injected, so the adapter advertises text-only modality. The adapter also forwards DSH `agent-instructions` user-global context once per runtime session, filtering out project-level instruction sections that external agents load natively.
+- When an Agent enables `toolBridge: 'skills'`, the ACP backend lazily starts one `dsh-agent-tool-bridge` loopback HTTP MCP server per DSH session, passes its `mcpServers` declaration on session create/resume, and closes it on `releaseSession`, Agent rebuild or plugin disposal. The skills backend calls `ctx.skills.list/get` with the DSH agent scope, `ctx.workingDirectory.ensure/host` and only exposes `invocation.modelInvocable` skills. Generic tools and write operations are not exposed.
 - Probe calls (including the automatic probe during `save`) are cancellable and share a timeout configured by `probeTimeoutMs` (default `30000` ms); failures distinguish `probe-timeout`, `probe-cancelled`, and a missing CLI command.
 - There is no enabled/disabled state. An Agent is active while its definition is stored in `customAgents`; package defaults are seeded there once and then treated exactly like manually added Agents. Unseeded template defaults remain as a fallback only when seeding cannot write config.
-- `AgentSessionBindingStore` uses the optional Host `ctx.storageDomain` service to persist DSH session bindings in the plugin-owned domain `dsh_agents_sessions`; without the service the store degrades to a no-op.
+- `AgentSessionBindingStore` uses the optional Host `ctx.storageDomain` service to persist DSH session bindings in the plugin-owned domain `dsh_agents_sessions`; without the service the store degrades to a no-op. When the `agents` service is available and the DSH session no longer exists, `load()` lazily deletes its stale binding.
 - Browser RPC at `/dsh-agents` using Host `ctx.connection.rpc`: endpoints `list`, `probe`, `save`, `remove`, `restoreDefaults`, `resetDefault`. The handler rejects non-owner peers. DSH's generated `ctx.remote.*` namespaces are build-time fixed, so this plugin uses the lower-level connection RPC channel.
 
 ## Configuration
@@ -52,7 +53,7 @@ The Settings Agents page edits every stored definition through `configEditor`; `
 ## Lifecycle
 
 - Seeding and config changes are reconciled by diff; unchanged agents keep their runtime and ACP sessions, while changed or removed agents are unloaded.
-- Name, description, and defaultModeId are display metadata: changing them updates the live view and refreshes provider display names through the LLM adapter without unloading the runtime or closing existing ACP sessions. Runtime-affecting fields (protocol, launch, modes, capabilities, version, metadata, context window, discoverModels) still rebuild the Agent.
+- Name, description, and defaultModeId are display metadata: changing them updates the live view and refreshes provider display names through the LLM adapter without unloading the runtime or closing existing ACP sessions. Runtime-affecting fields (protocol, launch, modes, capabilities, version, metadata, context window, discoverModels, toolBridge) still rebuild the Agent.
 - Each active adapter receives a session binding store and a launch-configuration fingerprint (protocol/platform/command/args/cwd/env/shell hash; no env values persisted). New sessions are saved only when the runtime advertises `resume` capability after connecting; later runtime instances try `resumeSession` on the next prompt for the same DSH session. Bindings survive DSH restart and `session/disposed`, and are invalidated when a launch-affecting configuration changes.
 - Image reads and user-global instruction forwarding are per-request, in-memory operations; this package does not write DSH profile or external Agent configuration for either capability.
 - `session/disposed` releases the corresponding runtime session for every active agent without deleting the durable binding.
@@ -61,11 +62,13 @@ The Settings Agents page edits every stored definition through `configEditor`; `
 
 ## Limitations
 
-- Only the ACP protocol backend is implemented in v0.1.4.
+- Only the ACP protocol backend is implemented in v0.1.5.
 - Definitions expose non-secret environment variables and the system shell toggle in Settings; secret environment variables and icon editing are not supported yet.
-- Images require `ctx.attachments`; when it is absent the adapter stays text-only. An ACP agent that does not advertise `promptCapabilities.image` receives text placeholders. DSH tool/skills bridges are not implemented in v0.1.4.
+- Images require `ctx.attachments`; when it is absent the adapter stays text-only. An ACP agent that does not advertise `promptCapabilities.image` receives text placeholders.
 - Editing runtime-affecting fields of an active Agent, or removing it, closes that Agent's current ACP sessions. Sessions pinned to removed provider routes must choose another model.
 - Deleting a seeded package default is persistent until `Restore package defaults` is invoked; restoration only adds missing definitions and never overwrites edited ones.
-- Session resume requires an ACP agent supporting `session/resume` or `session/load` and an available `storageDomain` for persistence; otherwise the adapter falls back to a new runtime session. Stale bindings for deleted DSH sessions are not cleaned up yet.
+- Session resume requires an ACP agent supporting `session/resume` or `session/load` and an available `storageDomain` for persistence; otherwise the adapter falls back to a new runtime session. Stale bindings are cleaned lazily only when the `agents` service can report that the DSH session is gone.
 - Editing definitions requires a profile with `configEditor`; a composition without it can list agents but cannot save changes.
 - DSH approval cannot express a persistent "always allow" grant; only one-shot grants are bridged. External ACP permission requests without a reject option are cancelled rather than approved, and persistent allow policies remain future work.
+- The v0.1.5 skills bridge is read-only and does not expose general DSH tools, write/command operations, subagents, teams, goal, tool cards or history handoff. It filters by `modelInvocable`, agent scope/cwd/host and reports incomplete skill snapshots, but does not yet mirror `dsh-tool-skill` consumer `excludedSkills` or its `usable()` resource-host-affinity restriction, and skill relative resources are not bridged. DevEco MCP tool calls do not raise ACP permission requests, so safety relies on the read-only tool set and per-session loopback token.
+- The skills MCP server is a minimal hand-written Streamable HTTP subset (JSON responses, GET 405, no progress/resources/prompts); response text is truncated at configurable limits.

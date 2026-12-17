@@ -1,12 +1,12 @@
-# DSH Agents v0.1.4 验收清单
+# DSH Agents v0.1.5 验收清单
 
-当前安装包：内部检查点 `dist/local/dsh-agents-bundle`（`0.1.4`），顶层 patch 由 `subbundles/core` 和 `subbundles/agent-deveco` 组成。开发期可用 `--split` 生成独立 bundle。v0.1.x 不作为正式发布版本。
+当前安装包：内部检查点 `dist/local/dsh-agents-bundle`（`0.1.5`），顶层 patch 由 `subbundles/core` 和 `subbundles/agent-deveco` 组成。开发期可用 `--split` 生成独立 bundle。v0.1.x 不作为正式发布版本。
 
-本版本在 v0.1.3 基础上做实质能力融合（不是界面外观）：图片附件进入 DevEco ACP 会话、DSH 用户全局指令上下文随外部请求转发（项目级指令由 DevEco 原生读取，不重复转发），同时保持所有能力只作用于当前请求/进程，卸载插件后 DSH 原生能力、外部 Agent 配置与路由恢复原样。开发期按独立 bundle 维护，发布 staging 合并为一个 DSH bundle 并保留显式子 bundle 边界；Agent 管理没有内置/外部分类，也没有启用开关。
+本版本在 v0.1.4 基础上进入 DSH 能力融合第一步：为按会话、默认关闭的只读 DSH skills MCP 桥（`dsh_skills_list` / `dsh_skills_load`）补齐 runtime `mcpServers` 透传、catalog 桥生命周期、Agent 表单 opt-in 与恢复行为；不写任何 DSH/DevEco 配置，不开放通用 DSH 工具执行。
 
 ## 自动化基线
 
-- [ ] 运行 `node scripts/workspace.mjs verify`，当前基线为 **71 个测试通过**。
+- [ ] 运行 `node scripts/workspace.mjs verify`，当前基线为 **85 个测试通过**。
 - [ ] 运行 `node scripts/stage-local-bundle.mjs`，确认 `dist/local` 只有一个 `dsh-agents-bundle`，且存在 `subbundles.json`、`subbundles/core/bundle.json`、`subbundles/agent-deveco/bundle.json` 与对应 patch 文件。
 - [ ] 运行 `node scripts/stage-local-bundle.mjs --split` 时，才生成独立的 `dsh-agents-bundle` 和 `dsh-agent-deveco-bundle`；验收结束后重新运行默认 release staging。
 - [ ] 自动化不启动真实 DevEco CLI；真实会话、GUI 和审批仍需要在 DSH 里手工验收。
@@ -102,6 +102,22 @@
 - [ ] DSH 会话标题如果退化，确认只是原生标题辅助调用被拒，不影响主线对话。
 - [ ] 在 Host 允许 `deveco-*` 路由的前提下，测试父代理通过 `provider="deveco-plan"` + DevEco 模型启动子代理。
 
+## DSH skills 只读 MCP 桥（v0.1.5）
+
+- [ ] Settings → Agents 编辑任一 Agent：表单出现“DSH 工具桥”选择，默认“关闭”；保存后 `AgentView.toolBridge` 仅在选择“Skills（只读 MCP）”时出现。
+- [ ] 为测试用 Agent 开启 Skills 桥并保存：确认重启提示出现、runtime 重建；未开启桥的其他 Agent 不受影响。
+- [ ] 开启后打开新 DevEco 会话，让模型列出并加载一个可用的 DSH skill：DevEco 应调用 `dsh_skills_list` 与 `dsh_skills_load`，最终回复遵循 skill 正文规则。
+- [ ] `skills_list` 只包含 `modelInvocable` 的 skill；用户专属/不可模型调用的 skill 不出现在列表，直接加载也应返回 isError。
+- [ ] skill 查询沿用 DSH 会话的 cwd、执行主机 host 与 agent scope：项目技能可见，切换工作区后项目技能随之变化。
+- [ ] 多会话隔离：两个同时活跃的 DSH/DevEco 会话各自拥有不同随机 token 的桥 endpoint；关闭会话/删除 Agent/禁用插件后对应 HTTP 监听关闭，没有残留端口或子进程。
+- [ ] 会话恢复：DSH 完整重启并恢复包含 skills 桥的会话后，`mcpServers` 重新传入并能再次发现/加载 skill；桥端能处理重复 `initialize`。
+- [ ] 关闭工具桥或修改 toolBridge 设置后保存：runtime 重建、旧桥关闭，新会话不再看到 DSH skills 工具。
+- [ ] 探测/测试连接不启动 MCP 桥（仅在外部会话首次提示时按需启动）；未认证路径返回 404，`GET` 返回 405。
+- [ ] 负路径：DevEco 返回一次 turn 级错误后同一会话下一条消息仍正常；消费方提前中止旧轮不会吞掉下一条消息；DevEco CLI 崩溃后下一条提示自动重连并恢复会话及 MCP 工具。
+- [ ] 通用 ACP Agent 未声明 `mcpCapabilities.http/sse` 时，对应 MCP server 不随 `session/new`/`resume` 发送；stdio 仍可发送。
+- [ ] 并发保存/重置/恢复 Agent 定义不会丢失任一写入；`configEditor` 回调从当前配置派生结果。
+- [ ] `skills_list` 在 DSH skill 快照不完整时显示“discovery was incomplete”告警；桥文本截断不产生孤立代理对；staging 发现缺少/过期 build 时拒绝执行并提示先 build。
+
 ## 实质能力融合：图片与用户全局指令（v0.1.4）
 
 - [ ] 在 DevEco Code 会话中用 DSH 附件入口附加一张内容明确的图片（例如纯色图），发送“这张图片是什么颜色？”；回复应基于图片内容，而不是占位文本或空提示。
@@ -137,7 +153,7 @@
 - [ ] 开发 split 模式下，卸载独立 `dsh-agent-deveco-bundle` 只移除 DevEco 的路由/runtime/ACP 进程，核心 UI 与本地 Agent 不受影响。
 - [ ] 卸载/重装过程中没有残留的 slot、监听器、RPC channel 或 ACP 子进程。
 - [ ] 对比安装前与卸载后的 DevEco/OpenCode 配置、环境变量与 profile 中非本插件条目：没有新增 MCP server、指令注入、端口监听或永久配置修改。
-- [ ] v0.1.4 图片/用户全局指令功能启用后卸载插件：DSH 原生 Agent/Mode/Model 控件与原生会话恢复原样，DevEco 自身配置保持原样，没有残留的 MCP server/端口/子进程。
+- [ ] v0.1.5 skills 桥开启后卸载插件：DSH 原生 Agent/Mode/Model 控件与原生会话恢复原样，DevEco 自身配置保持原样，没有残留的 MCP server/端口/子进程。
 - [ ] 重新启用插件时仍能建立新的外部会话；已有 DSH/DevEco 外部会话日志属于正常对话记录，不视为插件配置注入。
 
 ## 收尾前必须接受的限制
@@ -151,13 +167,16 @@
 - 删除种入后的包默认 Agent 不会自动恢复；需要通过工具栏 **Restore package defaults / 恢复包默认 Agent** 手动恢复，恢复只补充缺失项，不覆盖已存在的定义；已修改的默认 Agent 使用行级 Reset to default 恢复。
 - 只有修改运行相关字段（包括 env/shell）、启动配置指纹变化或删除正在使用的 Agent 会重建 runtime 并关闭该 Agent 的 ACP 会话；只改名称、描述、默认模式不关闭会话。
 - 探测有 30 秒默认超时（plugin config `probeTimeoutMs`）；初始化引导的“完成”由用户收到第一条回复判定，页面不自动检测回复。
-- 密钥环境变量和图标编辑不在 v0.1.4 范围内；不要把密钥写入 `launch.env`，后续接入 `ctx.credentials` 记录。
-- 会话恢复依赖 DSH 的 `storageDomain` 与 ACP Agent 的 `session/resume` 或 `session/load`；缺失/不支持时退回新建外部会话，已删除的 DSH 会话可能遗留绑定记录。恢复失败时本轮会报错，明确失效绑定清理后的下一条消息才新建外部会话。
+- 密钥环境变量和图标编辑不在 v0.1.5 范围内；不要把密钥写入 `launch.env`，后续接入 `ctx.credentials` 记录。
+- 会话恢复依赖 DSH 的 `storageDomain` 与 ACP Agent 的 `session/resume` 或 `session/load`；缺失/不支持时退回新建外部会话。`agents` 服务可用时，加载绑定时会惰性清理已删除 DSH 会话的记录；`agents` 不可用时保守保留。恢复失败时本轮会报错，明确失效绑定清理后的下一条消息才新建外部会话。
 - 只转发最新直接用户消息（文本 + 保留图片）和 DSH `agent-instructions` 的用户全局段；项目级指令由 DevEco 原生加载，不转发；无结构归属的 `form: 'instructions'` 消息按原样转发。不转发完整 DSH system prompt、工具定义、skills 目录、历史或工具结果；DSH 文件附件按只读路径句柄文本传递。
 - 图片仅支持 DSH 归一化的 PNG/JPEG/WebP/GIF；无 attachments 服务时不声明 image 模态；被 offload 或 ACP Agent 不支持图片时替换为占位文本。文本-only ACP Agent 仍会收到占位文本（模型模态声明尚未按 Agent 精确收紧）。
 - 用户全局指令去重状态不持久化，适配器重连/恢复后会重放一次当前上下文；轮次在产生任何 Agent 活动前出错时，下一条提示会重试该上下文，可能与已部分送达的上下文重复一次。
-- DSH 工具/skills 的 MCP 工具桥尚未实现：DevEco 不能调用 DSH 工具、子代理/团队、Goal 或 skills；为避免误导，也不注入完整 DSH system prompt。
+- 通用 DSH 工具/团队/Goal 桥尚未实现；v0.1.5 只读 skills 桥（默认关闭）允许 DevEco 列出/加载 DSH skills，但不能调用其他 DSH 工具、子代理/团队或 Goal；为避免误导，也不注入完整 DSH system prompt。
 - DSH 审批只能授予一次，没有持久“总是允许”通道；外部 ACP `toolCallId` 暂不传作 DSH `ApprovalRequest.callId`（工具卡投影尚未实现时避免悬空引用）；`toolName` 保持 ACP 机器名优先，标题仅在不同于工具名时作为 `reason`。
+- v0.1.5 只桥接只读 skills（`skills_list`/`skills_load`）；不暴露通用 DSH 工具、写文件/命令执行、subagent/团队/Goal、工具卡投影或历史交接。DevEco 调用 MCP 工具不触发 ACP 权限请求，因此安全范围靠只读工具集与会话 token 限制。
+- skills 桥直接读取 `ctx.skills`，尚未同步 `dsh-tool-skill` 的 consumer `excludedSkills` 与工具可见性限制，只按 `modelInvocable` 与 agent scope 过滤；相对资源文件暂不桥接。
+- MCP 桥是手写 Streamable HTTP 最小子集：JSON 响应、`GET` 405、无 SSE server notifications/progress/resources/prompts；响应文本受可配置上限截断。M1a/M1b 基础债已处理；M1c/M2/H4/M5 仍未完成；runtime-llm 并发创建占位（V6）、model/effort 部分失败状态（V7）、错误卫生（V18）及部分协议/可读性打磨项留待后续。
 - DSH 侧压缩对超过约 1M token 的外部会话仍可能尝试压缩并被 adapter 拒绝；DevEco 自身的压缩由 DevEco 负责。
 - DevEco reasoning 档位只在 ACP 提供 `thought_level` variants 时显示；目前元数据来自初始模型探测，未做逐模型探测。
 - DevEco 工具调用不会投影为 DSH 工具卡；Agent Teams 工具桥、历史交接等仍未实现。
@@ -170,6 +189,7 @@
 3. Agent/Mode/Model/推理档位交互；Settings Agents 的 Test、添加、编辑、env/shell、Reset、Restore、删除；确认无分类/启用标签。
 4. 多条消息、模式/模型切换、审批、Agent 对话；完整重启后的会话恢复（隐藏的 `storageDomain` 可提前确认已加载）。
 5. v0.1.4 图片附件（文本+图片、图片-only、恢复后新图片）、文件句柄输入、项目级指令原生加载、DSH 用户全局指令上下文（新建、增量、恢复后一次、预输出失败重试）；确认不是表观 UI 项。
-6. 元数据编辑、启动配置编辑与运行字段编辑的区别；失效外部会话的恢复失败与重建新会话。
-7. 可逆性禁用/启用及单 bundle 卸载；对比卸载前后外部 Agent 配置、端口/子进程和 DSH 原生能力。
-8. 最后再跑一次自动化并重新 stage。
+6. v0.1.5 只读 skills MCP 桥：默认关闭、表单开启、`dsh_skills_list`/`dsh_skills_load` 调用、cwd/host/scope 与 `modelInvocable`、恢复重连、会话隔离与端口清理、关闭开关与卸载。
+7. 元数据编辑、启动配置编辑与运行字段编辑的区别；失效外部会话的恢复失败与重建新会话。
+8. 可逆性禁用/启用及单 bundle 卸载；对比卸载前后外部 Agent 配置、端口/子进程和 DSH 原生能力。
+9. 最后再跑一次自动化并重新 stage。

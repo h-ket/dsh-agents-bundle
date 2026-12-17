@@ -1,5 +1,63 @@
 # Changelog
 
+## [0.1.5] - 2026-12-17
+
+内部开发检查点（非正式发布）。本版本把 v0.1.4 的“上下文融合”推进到“DSH 能力融合”的第一步：按会话、默认关闭的只读 DSH skills MCP 桥。
+
+### 新增
+
+- 新核心包 `dsh-agent-tool-bridge`：
+  - 每个 DSH/ACP 会话一个仅回环 HTTP MCP endpoint，随机 token 放在 `/mcp/<token>`，无外部依赖；
+  - 只读暴露 `skills_list`、`skills_load`（模型侧可见为 `dsh_skills_list`、`dsh_skills_load`）；
+  - 处理 `initialize`、`notifications/initialized`、`tools/list`、`tools/call`、`notifications/cancelled`、`ping`，支持恢复后的重复初始化；`GET` 返回 405，未认证路径 404，请求体上限 1 MiB，文本截断上限可配置；
+  - `close()` 关闭监听并销毁连接。
+- 运行时契约：
+  - `RuntimeMcpServer` 联合类型（stdio / http / sse）并在 `RuntimeSessionOptions` 增加 `mcpServers`；
+  - `dsh-runtime-acp` 将 runtime 形状转换为 ACP `McpServer`（stdio env/args、HTTP headers），同时传入 `session/new` 与 `session/resume`；修复恢复请求曾固定清空 `mcpServers: []` 的问题；
+  - `dsh-runtime-llm` 新增 `resolveMcpServers` 选项，在首次创建或恢复外部会话前解析会话级 MCP server；启动失败返回 `RUNTIME_TOOL_BRIDGE_UNAVAILABLE`。
+- Agent catalog / settings：
+  - `AgentDefinition.toolBridge?: 'off' | 'skills'`（缺省等价 `off`，`off` 归一化为未设置）；新增 `openToolBridge` backend 回调；
+  - `acp-backend` 按 DSH session 懒启动并缓存桥，`releaseSession`/`dispose` 关闭对应桥；`toolBridge` 纳入激活指纹，修改即重建 runtime；
+  - Agent 表单新增“DSH 工具桥”选择（关闭 / Skills 只读 MCP），草稿往返保留该字段；补 EN/ZH 文案与 locale parity。
+- DSH skills 适配：
+  - `startDshSkillsBridge` 通过 `ctx.skills.list/get` 提供只读后端，沿用 DSH `dsh-tool-skill` 的 `agent` scope、`ctx.workingDirectory.ensure/host` 查询规则；
+  - 仅返回 `invocation.modelInvocable === true` 的 skills；`skills_load` 返回名称、描述、whenToUse、source 与正文；
+  - 每个 MCP 请求动态解析当前活着的 DSH session/agent，不缓存技能正文。
+- 基础债：
+  - `AgentSessionBindingStore.load` 在能访问 `ctx.agents` 且 DSH 会话已不存在时惰性删除遗留绑定（M1a）。
+  - `AgentSessionBindingStore.save` 在 storageDomain 缺失而跳过时发出一次性告警，避免静默丢绑定（M1b）。
+
+### 复审修正（GLM 三审 / hy4 四审后）
+
+- **runtime-acp 轮级事件生命周期（G1/G2/V1）**：
+  - 不再由 pump catch 与 `prompt()` rejection 双重入队错误/终止事件：SDK `nextUpdate()` 报错只驱动 pump 继续读取，`prompt()` 的单一 rejection 来源负责提交 `error + turn/end`；
+  - 每轮有 turn 序号与活动标记；`prompt()` 入口排空上一轮残留，活跃轮外的 SDK 更新只应用状态副作用而不入队事件；
+  - 生成器被提前中止时标记 draining 并发送 cancel，下一轮最多等待旧轮终止，避免中止残留吞掉新消息。
+- **runtime-acp 连接自愈（V2）**：`ensureConnection` 检测 aborted connection 后关闭死连接/transport、标记会话 detached、解除 pending permissions 并通知在途轮；下次操作自动重连并 `session/resume`（或 load）重挂 active session，恢复 cwd/mcpServers 与保有的 mode/model/effort。
+- **mcpServers 能力门控（G3/V5）**：仅当 ACP Agent 的 `mcpCapabilities` 声明 `http`/`sse` 时才发送对应 server；stdio 始终可用；重连 resume 同样按能力过滤。
+- **桥健壮性（G5/V3/V11/V20）**：MCP HTTP server 在 listen 后保留 log-only `error` 监听并在 close 时移除；目录/正文截断不拆分 UTF-16 代理对；skills 列表优先读取 `ctx.skills.snapshot` 并在 `complete !== true` 时附加发现不完整告警（无 snapshot 时回退 list）。
+- **配置写竞态（V4）**：`save`/`remove`/`restoreDefaults`/`resetDefault`/模板 seeding 统一经 `configQueue` 串行；`configEditor.edit` 回调基于当前配置派生 `customAgents`/`seededDefaults`，不再用陈旧内存快照覆盖并发写入。
+- **UI 容错（V9）**：`conversation.input.left` 与 `conversation.input.right` 的 slot 注册与其余项一致包 try/catch，单个失败不阻断后续注册。
+- **staging 新鲜度（V10）**：stage 前检查每个构建包的源文件 mtime 不晚于 dist，buildless 包（agent-mode）要求 index.js/client.js 均存在；开发/ split 文档补 build 步骤。
+- **文档同步（G8/V13/V14）**：根 README、验收清单、runtime-acp/runtime-llm README 的“工具桥未实现/绑定不自动清理”陈旧陈述已更正为只读 skills 桥（默认关闭）与 agents 可用时的惰性绑定清理。
+
+### 验证
+
+- 自动化测试：**85 个通过**；新增覆盖 bridge MCP 协议/鉴权/截断/关闭/不完整发现告警、runtime-acp create/resume 的 `mcpServers` 与能力门控、turn 级错误恢复、中止残留清空、连接死亡重连、runtime-llm 会话级 MCP 解析与恢复、catalog skills 过滤与快照、并发配置写不丢失、桥生命周期、Agent 表单字段与 locale parity。
+- 真实 DevEco 0.3.0-stable probe：
+  - `session/new` 的 stdio 与 HTTP MCP server 均可被发现和调用，返回 `PROBE-MCP-OK:FEASIBLE-731`；
+  - `session/resume` 跨 CLI 进程重新传入 `mcpServers` 后，`AFTER-RESUME` 工具调用仍成功；
+  - 新桥通过 `AgentRuntimeLlmAdapter` + `AcpAgentRuntime` 实测，DevEco 调用 `dsh_skills_list`、`dsh_skills_load` 并输出 `BRIDGE-SKILL-OK` / `RUNTIME-BRIDGE-OK`。
+
+### 已知限制
+
+- 仅提供只读 skills；不暴露通用 DSH 工具、写文件/命令执行、subagent/团队/Goal、工具卡投影或历史交接。
+- 直接调用 `ctx.skills`，未同步 `dsh-tool-skill` consumer 的 `excludedSkills` 与 `usable()` 资源主机亲和限制；当前按 `modelInvocable`、agent scope、cwd/host 过滤，并通过 snapshot 完整性告警提示发现可能不全。
+- skill 相对资源文件不桥接；DevEco 端只能读取加载的正文。技能目录/正文超限时截断并标记。
+- DevEco 调用 MCP 工具不会触发 ACP `session/request_permission`（probe 观察）；因此本版只开放只读能力，通用工具执行必须另行设计审批/fail-closed 边界。
+- `dsh-agent-tool-bridge` 为手写 Streamable HTTP MCP 子集（JSON 响应、GET 405）；未实现 SSE server notifications、progress 通知或 resources/prompts。
+- 尚未完成：M2（devDeps rc.3）、M1c（指令去重状态持久化）、H4 compat-probe、M5 常驻冒烟脚本；以及 runtime-llm 并发创建占位（V6）、model/effort 部分失败状态（V7）、错误卫生（V18）、协议边界打磨（V21+）等低/后续项。
+
 ## [0.1.4] - 2026-12-17
 
 本版本是内部开发检查点（非正式发布），继续 v0.1.x 的单 Agent 能力融合方向：让 DevEco Code 在 DSH 会话里实际接收图片附件，并接收 DSH 用户全局指令上下文（项目级指令由 DevEco 原生读取，不重复转发）。

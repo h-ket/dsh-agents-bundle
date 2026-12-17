@@ -68,6 +68,10 @@ window.__ModuleLoader__.load({
       formShellAuto: 'Auto (platform default)',
       formShellOn: 'On',
       formShellOff: 'Off',
+      formToolBridge: 'DSH tool bridge',
+      formToolBridgeHint: 'Off by default. "Skills (read-only MCP)" gives this Agent a session-scoped bridge to list and load DSH skills. Restarting the Agent closes its bridges.',
+      formToolBridgeOff: 'Off',
+      formToolBridgeSkills: 'Skills (read-only MCP)',
       formModes: 'Modes',
       formNoModes: 'No modes discovered yet.',
       formModesHint: 'Test connection discovers modes. Saving without a test probes the agent automatically.',
@@ -146,6 +150,10 @@ window.__ModuleLoader__.load({
       formShellAuto: '自动（平台默认）',
       formShellOn: '开启',
       formShellOff: '关闭',
+      formToolBridge: 'DSH 工具桥',
+      formToolBridgeHint: '默认关闭。“Skills（只读 MCP）”为该 Agent 创建会话级桥，用于列出并加载 DSH skills；重启 Agent 会关闭桥。',
+      formToolBridgeOff: '关闭',
+      formToolBridgeSkills: 'Skills（只读 MCP）',
       formModes: '模式',
       formNoModes: '尚未发现模式。',
       formModesHint: '“测试连接”会探测模式；不测试直接保存时会自动探测。',
@@ -1426,6 +1434,7 @@ window.__ModuleLoader__.load({
         metadata: agent.metadata,
         modelContextWindow: agent.contextWindow,
         discoverModels: agent.discoverModels,
+        toolBridge: agent.toolBridge ?? 'off',
         envText: envToText(agent.launch?.env),
         shellMode: agent.launch?.shell === true
           ? 'on'
@@ -1464,6 +1473,7 @@ window.__ModuleLoader__.load({
         ...(draft.metadata === undefined ? {} : { metadata: draft.metadata }),
         ...(draft.modelContextWindow === undefined ? {} : { modelContextWindow: draft.modelContextWindow }),
         ...(draft.discoverModels === undefined ? {} : { discoverModels: draft.discoverModels }),
+        ...(draft.toolBridge === 'skills' ? { toolBridge: 'skills' } : {}),
       }
     }
 
@@ -1479,6 +1489,7 @@ window.__ModuleLoader__.load({
         metadata: value.metadata,
         modelContextWindow: value.modelContextWindow,
         discoverModels: value.discoverModels,
+        toolBridge: value.toolBridge,
       })
       return relevant(before) !== relevant(after)
     }
@@ -1585,6 +1596,7 @@ window.__ModuleLoader__.load({
           metadata: undefined,
           modelContextWindow: undefined,
           discoverModels: undefined,
+          toolBridge: 'off',
           envText: '',
           shellMode: 'auto',
           probe: null,
@@ -2078,6 +2090,16 @@ window.__ModuleLoader__.load({
               h('option', { value: 'off' }, t('formShellOff'))),
               h('p', { className: 'dsh-am-hint' }, t('formShellHint'))),
             h('div', { className: 'dsh-am-field' },
+              h('span', { className: 'dsh-am-fieldLabel' }, t('formToolBridge')),
+              h('select', {
+                className: 'dsh-am-input',
+                value: draft.toolBridge ?? 'off',
+                onChange: (event) => setField('toolBridge', event.target.value),
+              },
+              h('option', { value: 'off' }, t('formToolBridgeOff')),
+              h('option', { value: 'skills' }, t('formToolBridgeSkills'))),
+              h('p', { className: 'dsh-am-hint' }, t('formToolBridgeHint'))),
+            h('div', { className: 'dsh-am-field' },
               h('span', { className: 'dsh-am-fieldLabel' }, t('formModes')),
               h('div', { className: 'dsh-am-modeList' }, modeNodes),
               h('p', { className: 'dsh-am-hint' }, t('formModesHint'))),
@@ -2257,19 +2279,27 @@ window.__ModuleLoader__.load({
           console.error('dsh-agent-mode: settings page registration failed', error)
         }
 
-        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
-          name: 'conversation.input.left',
-          id: 'agent-preset',
-          priority: -1,
-          inject: () => ({}),
-        }, HideShippedPreset))
+        try {
+          ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+            name: 'conversation.input.left',
+            id: 'agent-preset',
+            priority: -1,
+            inject: () => ({}),
+          }, HideShippedPreset))
+        } catch (error) {
+          console.error('dsh-agent-mode: preset seat registration failed', error)
+        }
 
-        ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
-          name: 'conversation.input.right',
-          id: 'agent-mode',
-          order: 10,
-          inject: () => ({ face }),
-        }, AgentModeControl))
+        try {
+          ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+            name: 'conversation.input.right',
+            id: 'agent-mode',
+            order: 10,
+            inject: () => ({ face }),
+          }, AgentModeControl))
+        } catch (error) {
+          console.error('dsh-agent-mode: mode seat registration failed', error)
+        }
 
         try {
           ctx.slots.inject('conversation.input.model', () => ctx.slots.register({

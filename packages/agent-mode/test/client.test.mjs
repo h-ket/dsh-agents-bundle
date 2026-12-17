@@ -32,6 +32,23 @@ test('all locale dictionaries expose the same message keys', () => {
   }
 })
 
+test('preserves tool bridge settings in Agent form drafts', () => {
+  const plugin = loadPlugin()
+  const baseAgent = {
+    id: 'bridge-agent',
+    name: 'Bridge Agent',
+    protocol: 'acp',
+    launch: { command: 'agent', args: [] },
+    modes: [],
+  }
+  const enabled = plugin.__test.draftFromAgent({ ...baseAgent, toolBridge: 'skills' })
+  assert.equal(enabled.toolBridge, 'skills')
+  assert.equal(plugin.__test.draftToPayload(enabled).toolBridge, 'skills')
+  const disabled = plugin.__test.draftFromAgent(baseAgent)
+  assert.equal(disabled.toolBridge, 'off')
+  assert.equal(plugin.__test.draftToPayload(disabled).toolBridge, undefined)
+})
+
 test('client factory overlays the preset and model seats and its face delegates to client services', async () => {
   let definition
   const sandbox = {

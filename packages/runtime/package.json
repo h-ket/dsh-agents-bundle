@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-runtime",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Core Agent Runtime registry and contract for DeepSeek Harness.",
   "type": "module",
   "main": "./dist/index.js",

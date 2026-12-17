@@ -73,12 +73,33 @@ export interface RuntimeHealth {
   readonly details?: Readonly<Record<string, unknown>>
 }
 
+/** One session-scoped stdio MCP server offered to an external Agent. */
+export interface RuntimeMcpStdioServer {
+  readonly type?: 'stdio'
+  readonly name: string
+  readonly command: string
+  readonly args?: readonly string[]
+  readonly env?: Readonly<Record<string, string>>
+}
+
+/** One session-scoped HTTP or legacy SSE MCP server offered to an external Agent. */
+export interface RuntimeMcpHttpServer {
+  readonly type: 'http' | 'sse'
+  readonly name: string
+  readonly url: string
+  readonly headers?: Readonly<Record<string, string>>
+}
+
+export type RuntimeMcpServer = RuntimeMcpStdioServer | RuntimeMcpHttpServer
+
 export interface RuntimeSessionOptions {
   /** Absolute host path. WSL/remote translation is the adapter's job. */
   readonly cwd: string
   readonly mode?: string
   readonly model?: string
   readonly reasoningEffort?: string
+  /** Session-scoped MCP servers (for example, a per-session skills bridge). */
+  readonly mcpServers?: readonly RuntimeMcpServer[]
   readonly metadata?: Readonly<Record<string, unknown>>
 }
 

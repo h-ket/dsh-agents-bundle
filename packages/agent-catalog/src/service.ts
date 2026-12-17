@@ -28,6 +28,7 @@ import {
   resolveDshImage,
   resolveDshPermission,
 } from './dsh-context.js'
+import { startDshSkillsBridge } from './skill-bridge.js'
 import { AgentSessionBindingStore } from './session-bindings.js'
 
 /** Base-class name for validation and RPC failures. */
@@ -278,6 +279,11 @@ function normalizeAgent(
   if (discoverModels !== undefined && typeof discoverModels !== 'boolean') {
     throw new AgentCatalogError('invalid-agent', 'agent.discoverModels must be a boolean')
   }
+  const rawToolBridge = value.toolBridge
+  if (rawToolBridge !== undefined && rawToolBridge !== 'off' && rawToolBridge !== 'skills') {
+    throw new AgentCatalogError('invalid-agent', 'agent.toolBridge must be "off" or "skills"')
+  }
+  const toolBridge = rawToolBridge === 'skills' ? 'skills' : undefined
   return {
     id,
     name: asString(value.name, 'agent.name'),
@@ -293,6 +299,7 @@ function normalizeAgent(
     ...(metadata === undefined ? {} : { metadata }),
     ...(typeof modelContextWindow === 'number' ? { modelContextWindow } : {}),
     ...(typeof discoverModels === 'boolean' ? { discoverModels } : {}),
+    ...(toolBridge === undefined ? {} : { toolBridge }),
   }
 }
 
@@ -312,6 +319,7 @@ function activationFingerprintOf(definition: AgentDefinition): string {
     metadata: definition.metadata,
     modelContextWindow: definition.modelContextWindow,
     discoverModels: definition.discoverModels,
+    toolBridge: definition.toolBridge,
   })
 }
 
@@ -341,6 +349,7 @@ function configOf(definition: AgentDefinition): Record<string, unknown> {
     ...(definition.metadata === undefined ? {} : { metadata: { ...definition.metadata } }),
     ...(definition.modelContextWindow === undefined ? {} : { modelContextWindow: definition.modelContextWindow }),
     ...(definition.discoverModels === undefined ? {} : { discoverModels: definition.discoverModels }),
+    ...(definition.toolBridge === undefined ? {} : { toolBridge: definition.toolBridge }),
   }
 }
 
@@ -376,6 +385,7 @@ export class AgentCatalogService extends Service {
   private readonly probeTimeoutMs: number
   private readonly sessionBindings: AgentSessionBindingStore
   private queue: Promise<void> = Promise.resolve()
+  private configQueue: Promise<void> = Promise.resolve()
   private disposed = false
 
   constructor(
@@ -549,6 +559,7 @@ export class AgentCatalogService extends Service {
       ...(imageResolverAvailable
         ? { resolveImage: (attachment, signal) => resolveDshImage(this.ownerContext, attachment, signal) }
         : {}),
+      openToolBridge: (dshSessionId) => startDshSkillsBridge(this.ownerContext, dshSessionId),
     }
   }
 
@@ -563,6 +574,14 @@ export class AgentCatalogService extends Service {
   /** Wait until all currently queued reconciliation work settles. */
   async idle(): Promise<void> {
     await this.queue
+    await this.configQueue
+  }
+
+  /** Serialize config writes and their in-memory bookkeeping with the editor lock. */
+  private withConfigQueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.configQueue.then(operation, operation)
+    this.configQueue = result.then(() => undefined, () => undefined)
+    return result
   }
 
   /**
@@ -574,33 +593,53 @@ export class AgentCatalogService extends Service {
    */
   private async seedTemplateDefaults(): Promise<void> {
     if (this.disposed) return
-    const nextSeeded = new Set(this.seededDefaults)
-    const definitionsToSeed: AgentDefinition[] = []
-    for (const [id, template] of this.templates) {
-      if (nextSeeded.has(id)) continue
-      nextSeeded.add(id)
-      if (!this.customDefinitions.some((entry) => entry.id === id)) {
-        definitionsToSeed.push(template)
+    await this.withConfigQueue(async () => {
+      if (this.disposed || !this.needsDefaultSeeding()) return
+      const entry = (this.ownerContext.fiber as unknown as { entry?: unknown }).entry
+      const editor = this.ownerContext.get('configEditor' as never) as ConfigEditorLike | undefined
+      if (entry === undefined || editor === undefined) return
+      let nextCustom: unknown[] | undefined
+      let nextSeeded: Set<string> | undefined
+      try {
+        await editor.edit(entry, (current) => {
+          const currentCustom = Array.isArray(current.customAgents)
+            ? [...current.customAgents]
+            : []
+          const currentSeeded = readStringSet(current.seededDefaults)
+          const seeded = new Set(currentSeeded)
+          const existing = new Set(currentCustom
+            .filter(isRecord)
+            .map((entry) => entry.id)
+            .filter((id): id is string => typeof id === 'string'))
+          const definitionsToSeed: AgentDefinition[] = []
+          for (const [id, template] of this.templates) {
+            if (seeded.has(id)) continue
+            seeded.add(id)
+            if (!existing.has(id)) definitionsToSeed.push(template)
+          }
+          if (seeded.size === currentSeeded.size) {
+            nextCustom = currentCustom
+            nextSeeded = seeded
+            return current
+          }
+          const updated = [...currentCustom, ...definitionsToSeed.map(configOf)]
+          nextCustom = updated
+          nextSeeded = seeded
+          return {
+            ...current,
+            customAgents: updated,
+            seededDefaults: [...seeded],
+          }
+        })
+      } catch {
+        return
       }
-    }
-    if (nextSeeded.size === this.seededDefaults.size) return
-    const entry = (this.ownerContext.fiber as unknown as { entry?: unknown }).entry
-    const editor = this.ownerContext.get('configEditor' as never) as ConfigEditorLike | undefined
-    if (entry === undefined || editor === undefined) return
-    const nextCustom = [...this.customRaw]
-    for (const definition of definitionsToSeed) nextCustom.push(configOf(definition))
-    try {
-      await editor.edit(entry, (current) => ({
-        ...current,
-        customAgents: nextCustom,
-        seededDefaults: [...nextSeeded],
-      }))
-    } catch {
-      return
-    }
-    this.customRaw = nextCustom
-    this.seededDefaults = nextSeeded
-    this.reloadCustomDefinitions()
+      if (nextCustom !== undefined && nextSeeded !== undefined) {
+        this.customRaw = nextCustom
+        this.seededDefaults = nextSeeded
+        this.reloadCustomDefinitions()
+      }
+    })
   }
 
   private needsDefaultSeeding(): boolean {
@@ -713,6 +752,7 @@ export class AgentCatalogService extends Service {
       ...(definition.metadata === undefined ? {} : { metadata: definition.metadata }),
       ...(definition.modelContextWindow === undefined ? {} : { contextWindow: definition.modelContextWindow }),
       ...(definition.discoverModels === undefined ? {} : { discoverModels: definition.discoverModels }),
+      ...(definition.toolBridge === undefined ? {} : { toolBridge: definition.toolBridge }),
       ...(canResetToDefault ? { canResetToDefault: true } : {}),
     }
   }
@@ -858,57 +898,69 @@ export class AgentCatalogService extends Service {
     if (idValue === RESERVED_NATIVE_AGENT_ID) {
       throw new AgentCatalogError('invalid-agent', `agent id "${idValue}" is reserved`)
     }
-    const previous = this.customDefinitions.find((entry) => entry.id === idValue)
-      ?? this.templates.get(idValue)
-    let definition = normalizeAgent(input, previous)
-    this.validateIdentifier(definition)
-    if (definition.modes.length === 0 || input.modes === undefined
-      || (Array.isArray(input.modes) && input.modes.length === 0)) {
-      const discovered = await this.probeWithTimeout(definition, signal)
-      const modes = assignProviderIds(definition.id, discovered.modes, previous?.modes ?? [])
-      definition = {
-        ...definition,
-        modes,
-        defaultModeId: previous?.defaultModeId !== undefined
-          && modes.some((mode) => mode.id === previous.defaultModeId)
-          ? previous.defaultModeId
-          : modes[0]?.id,
+    await this.withConfigQueue(async () => {
+      const previous = this.customDefinitions.find((entry) => entry.id === idValue)
+        ?? this.templates.get(idValue)
+      let definition = normalizeAgent(input, previous)
+      this.validateIdentifier(definition)
+      if (definition.modes.length === 0 || input.modes === undefined
+        || (Array.isArray(input.modes) && input.modes.length === 0)) {
+        const discovered = await this.probeWithTimeout(definition, signal)
+        const modes = assignProviderIds(definition.id, discovered.modes, previous?.modes ?? [])
+        definition = {
+          ...definition,
+          modes,
+          defaultModeId: previous?.defaultModeId !== undefined
+            && modes.some((mode) => mode.id === previous.defaultModeId)
+            ? previous.defaultModeId
+            : modes[0]?.id,
+        }
       }
-    }
-    this.validateIdentifier(definition)
-    this.validateProviderIds(definition)
-    const next = this.withCustomWith(definition)
-    const entry = (this.ownerContext.fiber as unknown as { entry?: unknown }).entry
-    const editor = this.ownerContext.get('configEditor' as never) as ConfigEditorLike | undefined
-    if (entry === undefined || editor === undefined) {
-      throw new AgentCatalogError(
-        'config-unavailable',
-        'Agent configuration cannot be saved in this profile (configEditor is unavailable).',
-      )
-    }
-    const nextSeeded = new Set(this.seededDefaults)
-    if (this.templates.has(definition.id)) nextSeeded.add(definition.id)
-    const seededChanged = nextSeeded.size !== this.seededDefaults.size
-    await editor.edit(entry, (current) => ({
-      ...current,
-      customAgents: next,
-      ...(seededChanged ? { seededDefaults: [...nextSeeded] } : {}),
-    }))
-    this.customRaw = next
-    this.seededDefaults = nextSeeded
-    this.reloadCustomDefinitions()
+      this.validateIdentifier(definition)
+      this.validateProviderIds(definition)
+      const entry = (this.ownerContext.fiber as unknown as { entry?: unknown }).entry
+      const editor = this.ownerContext.get('configEditor' as never) as ConfigEditorLike | undefined
+      if (entry === undefined || editor === undefined) {
+        throw new AgentCatalogError(
+          'config-unavailable',
+          'Agent configuration cannot be saved in this profile (configEditor is unavailable).',
+        )
+      }
+      let next: unknown[] = [...this.customRaw]
+      let nextSeeded = new Set(this.seededDefaults)
+      await editor.edit(entry, (current) => {
+        const currentCustom = Array.isArray(current.customAgents)
+          ? [...current.customAgents]
+          : []
+        const currentSeeded = readStringSet(current.seededDefaults)
+        const updated = this.withCustomWith(definition, currentCustom)
+        const seeded = new Set(currentSeeded)
+        if (this.templates.has(definition.id)) seeded.add(definition.id)
+        const seededChanged = seeded.size !== currentSeeded.size
+        next = updated
+        nextSeeded = seeded
+        return {
+          ...current,
+          customAgents: updated,
+          ...(seededChanged ? { seededDefaults: [...seeded] } : {}),
+        }
+      })
+      this.customRaw = next
+      this.seededDefaults = nextSeeded
+      this.reloadCustomDefinitions()
+    })
     await this.scheduleReconcile()
-    const saved = this.customDefinitions.find((candidate) => candidate.id === definition.id)
+    const saved = this.customDefinitions.find((candidate) => candidate.id === idValue)
     if (saved === undefined) {
-      throw new AgentCatalogError('internal', `saved agent "${definition.id}" could not be reloaded`)
+      throw new AgentCatalogError('internal', `saved agent "${idValue}" could not be reloaded`)
     }
     return this.viewOf(saved)
   }
 
-  private withCustomWith(definition: AgentDefinition): unknown[] {
+  private withCustomWith(definition: AgentDefinition, base: readonly unknown[] = this.customRaw): unknown[] {
     const next: unknown[] = []
     let replaced = false
-    for (const raw of this.customRaw) {
+    for (const raw of base) {
       if (isRecord(raw) && raw.id === definition.id) {
         if (!replaced) {
           next.push(configOf(definition))
@@ -927,31 +979,43 @@ export class AgentCatalogService extends Service {
     if (id === RESERVED_NATIVE_AGENT_ID) {
       throw new AgentCatalogError('invalid-agent', `agent id "${id}" is reserved`)
     }
-    const isTemplate = this.templates.has(id)
-    const isCustom = this.customDefinitions.some((entry) => entry.id === id)
-    if (!isCustom && !(isTemplate && !this.seededDefaults.has(id))) {
-      throw new AgentCatalogError('unknown-agent', `agent "${id}" was not found`)
-    }
-    const next = this.customRaw.filter((raw) => !(isRecord(raw) && raw.id === id))
-    const nextSeeded = new Set(this.seededDefaults)
-    if (isTemplate) nextSeeded.add(id)
-    const seededChanged = nextSeeded.size !== this.seededDefaults.size
-    const entry = (this.ownerContext.fiber as unknown as { entry?: unknown }).entry
-    const editor = this.ownerContext.get('configEditor' as never) as ConfigEditorLike | undefined
-    if (entry === undefined || editor === undefined) {
-      throw new AgentCatalogError(
-        'config-unavailable',
-        'Agent configuration cannot be saved in this profile (configEditor is unavailable).',
-      )
-    }
-    await editor.edit(entry, (current) => ({
-      ...current,
-      customAgents: next,
-      ...(seededChanged ? { seededDefaults: [...nextSeeded] } : {}),
-    }))
-    this.customRaw = next
-    this.seededDefaults = nextSeeded
-    this.reloadCustomDefinitions()
+    await this.withConfigQueue(async () => {
+      const isTemplate = this.templates.has(id)
+      const isCustom = this.customDefinitions.some((entry) => entry.id === id)
+      if (!isCustom && !(isTemplate && !this.seededDefaults.has(id))) {
+        throw new AgentCatalogError('unknown-agent', `agent "${id}" was not found`)
+      }
+      const entry = (this.ownerContext.fiber as unknown as { entry?: unknown }).entry
+      const editor = this.ownerContext.get('configEditor' as never) as ConfigEditorLike | undefined
+      if (entry === undefined || editor === undefined) {
+        throw new AgentCatalogError(
+          'config-unavailable',
+          'Agent configuration cannot be saved in this profile (configEditor is unavailable).',
+        )
+      }
+      let next: unknown[] = [...this.customRaw]
+      let nextSeeded = new Set(this.seededDefaults)
+      await editor.edit(entry, (current) => {
+        const currentCustom = Array.isArray(current.customAgents)
+          ? [...current.customAgents]
+          : []
+        const updated = currentCustom.filter((raw) => !(isRecord(raw) && raw.id === id))
+        const currentSeeded = readStringSet(current.seededDefaults)
+        const seeded = new Set(currentSeeded)
+        if (isTemplate) seeded.add(id)
+        const seededChanged = seeded.size !== currentSeeded.size
+        next = updated
+        nextSeeded = seeded
+        return {
+          ...current,
+          customAgents: updated,
+          ...(seededChanged ? { seededDefaults: [...seeded] } : {}),
+        }
+      })
+      this.customRaw = next
+      this.seededDefaults = nextSeeded
+      this.reloadCustomDefinitions()
+    })
     await this.scheduleReconcile()
   }
 
@@ -961,36 +1025,61 @@ export class AgentCatalogService extends Service {
    * first and then restoring gives a fresh copy of the package default.
    */
   async restoreDefaults(): Promise<string[]> {
-    if (this.templates.size === 0) return []
-    const existing = new Set(this.customDefinitions.map((definition) => definition.id))
-    const nextCustom = [...this.customRaw]
-    const nextSeeded = new Set(this.seededDefaults)
-    const restored: string[] = []
-    for (const [id, template] of this.templates) {
-      nextSeeded.add(id)
-      if (existing.has(id)) continue
-      nextCustom.push(configOf(template))
-      restored.push(id)
-    }
-    const seededChanged = nextSeeded.size !== this.seededDefaults.size
-    if (restored.length === 0 && !seededChanged) return []
-    const entry = (this.ownerContext.fiber as unknown as { entry?: unknown }).entry
-    const editor = this.ownerContext.get('configEditor' as never) as ConfigEditorLike | undefined
-    if (entry === undefined || editor === undefined) {
-      throw new AgentCatalogError(
-        'config-unavailable',
-        'Agent configuration cannot be saved in this profile (configEditor is unavailable).',
-      )
-    }
-    await editor.edit(entry, (current) => ({
-      ...current,
-      customAgents: nextCustom,
-      seededDefaults: [...nextSeeded],
-    }))
-    this.customRaw = nextCustom
-    this.seededDefaults = nextSeeded
-    this.reloadCustomDefinitions()
-    await this.scheduleReconcile()
+    let restored: string[] = []
+    let shouldReconcile = false
+    await this.withConfigQueue(async () => {
+      if (this.templates.size === 0) return
+      const existing = new Set(this.customDefinitions.map((definition) => definition.id))
+      const previewSeeded = new Set(this.seededDefaults)
+      let previewCount = 0
+      for (const [id] of this.templates) {
+        previewSeeded.add(id)
+        if (!existing.has(id)) previewCount += 1
+      }
+      if (previewCount === 0 && previewSeeded.size === this.seededDefaults.size) return
+      const entry = (this.ownerContext.fiber as unknown as { entry?: unknown }).entry
+      const editor = this.ownerContext.get('configEditor' as never) as ConfigEditorLike | undefined
+      if (entry === undefined || editor === undefined) {
+        throw new AgentCatalogError(
+          'config-unavailable',
+          'Agent configuration cannot be saved in this profile (configEditor is unavailable).',
+        )
+      }
+      let nextCustom: unknown[] = [...this.customRaw]
+      let nextSeeded = new Set(this.seededDefaults)
+      await editor.edit(entry, (current) => {
+        const currentCustom = Array.isArray(current.customAgents)
+          ? [...current.customAgents]
+          : []
+        const currentSeeded = readStringSet(current.seededDefaults)
+        const ids = new Set(currentCustom
+          .filter(isRecord)
+          .map((entry) => entry.id)
+          .filter((id): id is string => typeof id === 'string'))
+        const updated = [...currentCustom]
+        const seeded = new Set(currentSeeded)
+        const restoredIds: string[] = []
+        for (const [id, template] of this.templates) {
+          seeded.add(id)
+          if (ids.has(id)) continue
+          updated.push(configOf(template))
+          restoredIds.push(id)
+        }
+        nextCustom = updated
+        nextSeeded = seeded
+        restored = restoredIds
+        return {
+          ...current,
+          customAgents: updated,
+          seededDefaults: [...seeded],
+        }
+      })
+      this.customRaw = nextCustom
+      this.seededDefaults = nextSeeded
+      this.reloadCustomDefinitions()
+      shouldReconcile = true
+    })
+    if (shouldReconcile) await this.scheduleReconcile()
     return restored
   }
 
@@ -1003,30 +1092,42 @@ export class AgentCatalogService extends Service {
     if (template === undefined) {
       throw new AgentCatalogError('unknown-agent', `agent "${id}" has no package default to reset to`)
     }
-    const next = [...this.customRaw]
-    const index = next.findIndex((raw) => isRecord(raw) && raw.id === id)
-    const config = configOf(template)
-    if (index >= 0) next[index] = config
-    else next.push(config)
-    const nextSeeded = new Set(this.seededDefaults)
-    nextSeeded.add(id)
-    const seededChanged = nextSeeded.size !== this.seededDefaults.size
-    const entry = (this.ownerContext.fiber as unknown as { entry?: unknown }).entry
-    const editor = this.ownerContext.get('configEditor' as never) as ConfigEditorLike | undefined
-    if (entry === undefined || editor === undefined) {
-      throw new AgentCatalogError(
-        'config-unavailable',
-        'Agent configuration cannot be saved in this profile (configEditor is unavailable).',
-      )
-    }
-    await editor.edit(entry, (current) => ({
-      ...current,
-      customAgents: next,
-      ...(seededChanged ? { seededDefaults: [...nextSeeded] } : {}),
-    }))
-    this.customRaw = next
-    this.seededDefaults = nextSeeded
-    this.reloadCustomDefinitions()
+    await this.withConfigQueue(async () => {
+      const entry = (this.ownerContext.fiber as unknown as { entry?: unknown }).entry
+      const editor = this.ownerContext.get('configEditor' as never) as ConfigEditorLike | undefined
+      if (entry === undefined || editor === undefined) {
+        throw new AgentCatalogError(
+          'config-unavailable',
+          'Agent configuration cannot be saved in this profile (configEditor is unavailable).',
+        )
+      }
+      let next: unknown[] = [...this.customRaw]
+      let nextSeeded = new Set(this.seededDefaults)
+      await editor.edit(entry, (current) => {
+        const currentCustom = Array.isArray(current.customAgents)
+          ? [...current.customAgents]
+          : []
+        const updated = [...currentCustom]
+        const index = updated.findIndex((raw) => isRecord(raw) && raw.id === id)
+        const config = configOf(template)
+        if (index >= 0) updated[index] = config
+        else updated.push(config)
+        const currentSeeded = readStringSet(current.seededDefaults)
+        const seeded = new Set(currentSeeded)
+        seeded.add(id)
+        const seededChanged = seeded.size !== currentSeeded.size
+        next = updated
+        nextSeeded = seeded
+        return {
+          ...current,
+          customAgents: updated,
+          ...(seededChanged ? { seededDefaults: [...seeded] } : {}),
+        }
+      })
+      this.customRaw = next
+      this.seededDefaults = nextSeeded
+      this.reloadCustomDefinitions()
+    })
     await this.scheduleReconcile()
     return this.viewOf(this.customDefinitions.find((definition) => definition.id === id) ?? template)
   }

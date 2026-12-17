@@ -58,8 +58,47 @@ test('persists session bindings through storageDomain and validates records', as
 
 test('degrades to a no-op store when storageDomain is absent', async () => {
   const store = new AgentSessionBindingStore({ get: () => undefined })
-  assert.equal(await store.load('dsh-missing'), undefined)
-  await store.save('dsh-missing', binding)
-  await store.remove('dsh-missing')
+  const warnings = []
+  const originalWarn = console.warn
+  console.warn = (...args) => { warnings.push(args.join(' ')) }
+  try {
+    assert.equal(await store.load('dsh-missing'), undefined)
+    await store.save('dsh-missing', binding)
+    await store.save('dsh-missing-2', binding)
+    await store.remove('dsh-missing')
+    await store.dispose()
+  } finally {
+    console.warn = originalWarn
+  }
+  assert.equal(warnings.filter((line) => /storageDomain is unavailable/.test(line)).length, 1)
+})
+
+test('removes stale bindings when the DSH session no longer exists', async () => {
+  const records = new Map([['dsh-gone', binding]])
+  const ctx = {
+    get(name) {
+      if (name === 'storageDomain') {
+        return {
+          async open() {
+            return {
+              table() {
+                return {
+                  get: (key) => records.get(key),
+                  put: async (key, value) => { records.set(key, value) },
+                  delete: async (key) => records.delete(key),
+                }
+              },
+              async close() {},
+            }
+          },
+        }
+      }
+      if (name === 'agents') return { get: () => undefined }
+      return undefined
+    },
+  }
+  const store = new AgentSessionBindingStore(ctx)
+  assert.equal(await store.load('dsh-gone'), undefined)
+  assert.equal(records.has('dsh-gone'), false)
   await store.dispose()
 })

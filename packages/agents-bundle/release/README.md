@@ -32,6 +32,7 @@ DevEco Code CLI 只在实际使用 DevEco Agent 时才启动，但需要本机�
 - DSH session 与外部 ACP session 的绑定持久化在 `storageDomain`；完整重启 DSH、runtime 重建或 ACP `session/close` 后，继续原会话时会尝试 `session/resume`（回退 `session/load`）恢复上下文；恢复失败会给出可读错误，明确失效的绑定清理后下一条消息新建外部会话；
 - DSH 中的图片附件通过 `ctx.attachments` 读取并作为 ACP `image` content block 转发；ACP Agent 不支持图片时以文本占位。普通文件附件按 DSH 的只读路径句柄文本传递；
 - DSH 的用户全局指令上下文（如 `$DSH_HOME/AGENTS.md`、`.agents/AGENTS.md`）按消息去重转发给 DevEco；项目级 `AGENTS.md`/`CLAUDE.md` 由 DevEco 原生读取，不重复转发；新增/更新用户全局上下文随下一条提示发送；
+- Settings 的 Agent 表单可选择 **DSH 工具桥 → Skills（只读 MCP）**（默认关闭）；开启后为该 Agent 的每个外部会话启动仅回环 HTTP MCP 桥（随机 token），向 DevEco 提供只读 `dsh_skills_list` / `dsh_skills_load`，只显示 `modelInvocable` 的 DSH skills；会话关闭、runtime 重建或插件卸载时关闭桥，不写任何外部配置；
 - Settings → Agents 可添加、测试、编辑、删除所有 Agent；所有 Agent 行支持 Test connection、Edit 和 Remove，已修改的包默认 Agent 还支持 **Reset to default / 恢复默认**；
 - 编辑表单可修改非敏感环境变量（每行 `NAME=value`）和系统 shell 模式（自动/开启/关闭），Test connection 与保存使用相同配置；
 - 编辑 Agent 的名称、描述、默认模式不重启运行时；修改启动命令、参数、cwd、env/shell、模式等运行字段才会重建并提示会话可能中断；
@@ -39,5 +40,5 @@ DevEco Code CLI 只在实际使用 DevEco Agent 时才启动，但需要本机�
 - 没有内置/外部分类和启用开关；
 - 当前仅支持 ACP 协议；非敏感环境变量和系统 shell 开关已可编辑，密钥环境变量、图标和自定义 shell 类型尚未提供；请勿把密钥写入环境变量。
 - 图片与用户全局指令转发只作用于当前请求，不写 profile 或 DevEco/OpenCode 配置；插件卸载/禁用后原生 DSH 控件、路由、会话与子进程恢复，外部 Agent 配置保持原样；
-- 尚未实现 DSH 工具/skills 的 MCP 工具桥、完整 DSH system prompt/历史转发；DevEco 还不能调用 DSH 工具、子代理/团队或 skills。
+- 尚未实现通用 DSH 工具执行、完整 DSH system prompt/历史转发、工具卡投影、subagent/团队/Goal；v0.1.5 只读 skills 桥未同步 `dsh-tool-skill` consumer 的 `excludedSkills`/工具可见性限制，也未桥接 skills 相对资源文件。
 - 权限桥 fail closed：DSH 一次性允许只映射 ACP `allow_once`，不会升级为 `allow_always`；ACP 权限请求没有拒绝选项时取消当前轮（`RUNTIME_PERMISSION_UNAVAILABLE`）；DSH 暂无持久“总是允许”通道，外部工具调用不会投影为 DSH 工具卡。

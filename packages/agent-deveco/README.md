@@ -28,4 +28,4 @@ DevEco Code is OpenCode-based and has its own long-conversation handling: `compa
 
 The Agent selector is provided by the generic `dsh-agent-mode` package. Seeded DevEco Code and locally added ACP agents appear in the same list and share the same Edit/Remove controls.
 
-Limitations: no DSH system prompt/tool/history forwarding, no DevEco tool-card projection, no auxiliary DSH model calls (titles/compaction/reviews), no image/file prompts, and no DSH Teams tool bridge yet.
+Limitations: no full DSH system prompt/tool/history forwarding, no DevEco tool-card projection, no auxiliary DSH model calls (titles/compaction/reviews), and no DSH Teams/subagent/Goal tool bridge yet. Deleted DSH session bindings are lazily cleaned. The v0.1.5 read-only DSH skills MCP bridge is opt-in and off by default for package-provided Agent definitions.

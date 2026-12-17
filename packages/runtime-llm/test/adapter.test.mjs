@@ -724,6 +724,59 @@ test('stores and resumes DSH session bindings across adapter instances', async (
   assert.deepEqual(runtime2.prompts.map((prompt) => prompt.text), ['second'])
 })
 
+test('passes session-scoped MCP servers to createSession and resumeSession', async () => {
+  const saved = new Map()
+  const sessionBindings = {
+    load: (id) => saved.get(id),
+    save: (id, binding) => { saved.set(id, binding) },
+    remove: (id) => { saved.delete(id) },
+  }
+  const servers = [{
+    type: 'http',
+    name: 'dsh',
+    url: 'http://127.0.0.1:4321/mcp/probe-token',
+  }]
+  const resolvedFor = []
+  const runtime1 = new ScriptedRuntime()
+  const adapter1 = createAdapter(runtime1, {
+    sessionBindings,
+    sessionFingerprint: 'fp-mcp',
+    resolveMcpServers: async (dshSessionId) => {
+      resolvedFor.push(`one:${dshSessionId}`)
+      return servers
+    },
+  })
+  await collect(adapter1, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-mcp-bridge',
+    messages: [userMessage('first')],
+  })
+  assert.deepEqual(runtime1.created[0].options.mcpServers, servers)
+
+  const runtime2 = new ScriptedRuntime()
+  const adapter2 = createAdapter(runtime2, {
+    sessionBindings,
+    sessionFingerprint: 'fp-mcp',
+    resolveMcpServers: async (dshSessionId) => {
+      resolvedFor.push(`two:${dshSessionId}`)
+      return servers
+    },
+  })
+  await collect(adapter2, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-mcp-bridge',
+    messages: [userMessage('second')],
+  })
+  assert.equal(runtime2.created.length, 0)
+  assert.deepEqual(runtime2.resumed[0]?.options, {
+    cwd: '/workspace/project',
+    mcpServers: servers,
+  })
+  assert.deepEqual(resolvedFor, ['one:dsh-mcp-bridge', 'two:dsh-mcp-bridge'])
+})
+
 test('does not persist bindings for runtimes without resume support', async () => {
   const saved = new Map()
   const runtime = new ScriptedRuntime()
