@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-deveco",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "DevEco Code built-in agent template for DSH Agents.",
   "type": "module",
   "main": "./dist/index.js",

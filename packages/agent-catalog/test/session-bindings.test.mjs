@@ -48,6 +48,13 @@ test('persists session bindings through storageDomain and validates records', as
   assert.equal(schema.parse(records.get('dsh-1')).runtimeId, 'deveco')
   assert.throws(() => schema.parse({ runtimeId: 'deveco' }), TypeError)
 
+  const withInstructions = { ...binding, instructionIds: ['id:ctx-1', 'content:abc'] }
+  await store.save('dsh-ctx', withInstructions)
+  assert.deepEqual(await store.load('dsh-ctx'), withInstructions)
+  const storedCtx = records.get('dsh-ctx')
+  assert.throws(() => schema.parse({ ...storedCtx, instructionIds: [''] }), TypeError)
+  assert.throws(() => schema.parse({ ...storedCtx, instructionIds: Array(129).fill('id:x') }), TypeError)
+
   await store.remove('dsh-1')
   assert.equal(await store.load('dsh-1'), undefined)
   await store.dispose()

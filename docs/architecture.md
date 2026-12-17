@@ -10,7 +10,18 @@ DSH 成为 Agent 宿主与编排层。用户选择某个 Agent 模式后，获�
 
 DevEco Code（`deveco acp`）是第一个案例，不是唯一案例。
 
-## v0.1.5 能力融合：只读 DSH skills MCP 桥
+## v0.1.6 可信的通用底座
+
+v0.1.6 是内部开发检查点，不新增多 Agent 控制台或写工具；目标是把 v0.1.5 复审留下的语义和契约做对，并为 v0.2 的深度接入提供可验证基础：
+
+- **输入与释放契约**：runtime-llm 用初始化占位避免并发 stream 双建外部会话；release/dispose 可中断在途初始化，关闭已建 runtime 会话并清理绑定，下一次可重试；runtime 错误码归一到 `RUNTIME_*`；权限 fallback 不把一次性拒绝升级为持久拒绝；runtime-acp 在模型写入前预检 effort，避免半应用状态。
+- **M1c**：会话绑定携带最多 128 条 `instructionIds`；恢复后已转发的用户全局指令不重复注入；兜底键使用 SHA-256 摘要。
+- **只读 capability bridge**：`dsh-agent-tool-bridge` 的底层为通用只读工具服务器，skills 是第一个 adapter；错误卫生、1 MiB/413 预检、默认 8 并发上限、工具超时、按 requestId 取消、严格协议/会话头校验、只读注册约束、幂等关闭。意外错误只外露泛化文案，内部记日志。
+- **可见性对齐**：skills 桥读取已加载 `dsh-tool-skill` consumer 的 `excludedSkills` 并集（fail-closed），镜像 `usable()` 的主机资源亲和过滤；可见性检查覆盖列表与加载；相对资源不桥接，正文流向外部模型上下文已在限制中说明。
+- **兼容与冒烟门禁**：devDependencies/lock/类型对齐 DSH `0.3.0-rc.3`；`compat:probe` 校验包版本、DSH/ACP SDK 契约及可读安装目录中的 runtime 特征；`smoke:capabilities` 用真实 ACP SDK 与进程内 Agent 验证会话级技能桥、图片与断连重连。测试基线 **101**。
+- **v0.2 ADR**：见 [design/v0.2-native-integration.md](design/v0.2-native-integration.md)。当前仍以 LLM provider seam 交付；v0.2 时间盒预研更深 ACP 原生复用与 Go/No-Go。
+
+## v0.1.5 能力融合：只读 DSH skills MCP 桥（历史）
 
 v0.1.5 是内部开发检查点，不是正式发布。它在 v0.1.4 的输入/指令上下文融合之上，第一次把 DSH 服务能力以会话级 MCP 工具的形式提供给外部 Agent：
 
@@ -19,7 +30,7 @@ v0.1.5 是内部开发检查点，不是正式发布。它在 v0.1.4 的输入/�
 - **运行时契约**：`RuntimeSessionOptions` 增加 `mcpServers`（`RuntimeMcpServer`：stdio/http/sse）；`dsh-runtime-acp` 转换并在 `session/new` 与 `session/resume` 中传递；`dsh-runtime-llm` 通过 `resolveMcpServers` 在首次创建/恢复前解析并按 DSH session 缓存会话级桥。修复了 v0.1.4 `resumeSession` 固定发送 `mcpServers: []` 的问题。
 - **opt-in 与生命周期**：`AgentDefinition.toolBridge?: 'off' | 'skills'`，缺省关闭；`off` 归一化为未设置。Agent 表单提供选择；`toolBridge` 进入 activation fingerprint，修改即重建 runtime。`acp-backend` 在 `releaseSession` 与 `dispose` 关闭对应 HTTP server；不写 profile/DevEco 配置。
 - **真实验证**：DevEco 0.3.0-stable 通过 ACP session/new 支持 stdio 与 HTTP MCP；`session/resume` 重新传入 `mcpServers` 后可重新初始化并调用工具；新桥经 `AcpAgentRuntime` + `AgentRuntimeLlmAdapter` 实测调用 `dsh_skills_list` / `dsh_skills_load`，返回 skill 规则结果。
-- **边界**：只读 skills；不暴露通用 DSH 工具执行/写入/命令/subagent/team/goal，不做工具卡投影与历史交接；未同步 consumer `excludedSkills`/工具可见性限制，未桥接 skill 相对资源文件；DevEco MCP 工具调用不触发 ACP 权限请求，因此安全边界依赖只读范围与每会话 token。基础债 M1a（过期会话绑定惰性清理）与 M1b（storageDomain 缺失保存告警）已补，M1c/M2/H4/M5 仍开放。
+- **边界**：只读 skills；不暴露通用 DSH 工具执行/写入/命令/subagent/team/goal，不做工具卡投影与历史交接；未桥接 skill 相对资源文件；DevEco MCP 工具调用不触发 ACP 权限请求，因此安全边界依赖只读范围与每会话 token。consumer `excludedSkills`/`usable()`、M1c/M2/H4/M5 已在 v0.1.6 补齐；M1a（过期会话绑定惰性清理）与 M1b（storageDomain 缺失保存告警）已在 v0.1.5 补齐。
 - **复审后可靠性修正**：runtime-acp 单一错误来源 + pump 自愈 + 轮级活动/排空/draining，连接死亡后自动 detach/重连/resume 并恢复 mcpServers；`mcpServers` 按 `mcpCapabilities` 过滤；桥有运行期 server error 监听、UTF-16 安全截断与 snapshot 不完整告警；catalog 配置写串行且基于 edit current；UI slot 注册统一隔离失败；staging 校验源/产物新鲜度；文档陈旧断言已清理。
 
 ## v0.1.4 能力融合
@@ -76,7 +87,7 @@ v0.1.2 把“Agent 如何接入”抽成通用 catalog：Agent 定义是数据�
 - `dsh-runtime-acp`
   - 按协议适配，不绑定 DevEco；
   - 当前实现：stdio 和进程内两种 transport、ACP initialize、session/new、prompt、session/update 翻译、session/set_mode、session/cancel、session/request_permission 权限桥、configOptions 模型列表与思考档位（`thought_level`）及 session/set_config_option；
-- 已实现 `session/resume` 与 `session/load` 回退；尚未实现通用工具桥、团队/子代理桥（v0.1.5 的只读 skills MCP 桥由 catalog/tool-bridge 提供，默认关闭）。
+- 已实现 `session/resume` 与 `session/load` 回退；尚未实现通用写入/执行工具桥、团队/子代理桥（v0.1.6 的只读 capability bridge / skills adapter 由 catalog/tool-bridge 提供，默认关闭）。
 
 ### 3. Agent catalog 核心
 
@@ -251,15 +262,34 @@ v0.1.2 选择第 3 条，并在其上增加通用 catalog、可逆 UI 覆盖和 
 - 插件只通过注册表/事件/Disposable 扩展 DSH；不修改 DSH 安装文件、内置预设或默认模型。
 - 插件卸载或禁用时必须移除自己注册的 runtime、provider 路由和监听，并关闭外部进程/会话。
 - 图片读取与用户全局指令转发只在每轮请求的内存中生效，不写入 DSH profile、`customAgents` 或 DevEco/OpenCode 配置；卸载后外部 Agent 配置与 DSH 原生能力保持原样。
-- v0.1.5 的 skills MCP 桥只绑定回环地址并使用每会话随机 token；session release、runtime rebuild、adapter dispose/插件卸载时关闭 HTTP server 与连接，不留监听端口。
+- v0.1.6 的只读 capability bridge（含 skills adapter）只绑定回环地址并使用每会话随机 token；session release、runtime rebuild、adapter dispose/插件卸载时关闭 HTTP server 与连接，不留监听端口；默认 8 并发与 1 MiB 请求体上限约束外部 Bearer 调用。
 - 新功能必须可关闭或按 Agent 选择启用；不全局拦截 `llm/stream`，不覆盖自带 preset ID。
 - 测试用一个预先存在的 `native` provider 作哨兵：插件卸载后它必须仍在，且插件的路由必须全部消失。
 - 外部路由移除后，曾绑定这些路由的会话需要重新选择模型；这是 provider 生命周期，不影响 DSH 原生会话。
 
 ## 下一步顺序
 
-1. 在真实 DSH 中验收 v0.1.5：开启 Agent 表单的“DSH 工具桥 → Skills（只读 MCP）”，确认 `dsh_skills_list`/`dsh_skills_load` 可用；重启/恢复会话后桥仍存在，修改开关或卸载插件后端口/桥关闭；同时回归 v0.1.4 的图片/用户全局指令。
-2. 在只读 skills 桥之上扩展受控 DSH 工具桥：需要先解决 DSH 工具作用域、审批 fail-closed/持久日志（M9）、递归/并发与工具卡投影，而不是直接开放通用工具执行；同时补 skill consumer 可见性一致性与相对资源桥接。
-3. 清理基础债：M2（devDependencies 升 rc.3）、M1c（去重状态持久化）、H4（compat-probe）、M5（常驻能力冒烟脚本）、M3/M4/M7/M8。
-4. 用 `ctx.credentials` 记录承载密钥环境变量；补充非 ACP backend、图标编辑与 Agent 包默认定义升级策略。
+1. 在真实 DSH 中验收 v0.1.6：运行 `compat:probe`、`smoke:capabilities` 与 `verify`；开启 Agent 表单只读工具桥，验证 skills 可见性/加载、指令不重复、图片与断连恢复，并回归 GUI 与卸载可逆性。
+2. 按 [v0.2 原生接入 ADR](design/v0.2-native-integration.md) 完成时间盒预研：最小验证 DSH rc.3 原生输入/投影/审批/展示钩子、DevEco `session/list`/`fork` 语义、官方 subagent/agent-team 与外部 provider 的衔接，并按 Go/No-Go 决定是否脱离当前 provider seam。
+3. 在只读 capability bridge 上按需增加只读任务/目标 adapter；任何写入/执行工具必须先解决宿主侧逐调用审批、持久审计（M9）、递归/并发约束与原生工具卡投影，不能因已有框架直接开放。
+4. 清理剩余低项：V29 手工迭代器生命周期边界、a11y/i18n、完整 CI；用 `ctx.credentials` 承载密钥环境变量、补充非 ACP backend 与图标编辑。
 5. 第二个 Agent 包、HarmonyOS 能力包、历史交接与正式发布分发留待 v0.2.x 及后续版本；v0.1.x 只作为内部检查点。
+
+## 生态参照与架构取舍（2026-12-17）
+
+产品理念、竞品机制与取舍依据集中记录在 [product-principles.md](product-principles.md)；本节只列会直接影响架构与路线判断的结论。参考版本会变化，采用前须复核当前 DSH 兼容性与源码。
+
+| 参照 | 架构事实 | 对我们的决策 |
+|---|---|---|
+| DSH-Go 2.1.0 | 独立 Agent Host 与 Agent Hive；对等 MCP 工具、追加式群记录、确定性任务板 fold、产物存在性登记、审批归属不随消息传播、无固定总管模型；隔离实测真实调度链路跑通，但 Windows DSH 引擎启动与开箱多后端可用性有短板 | 借鉴确定性调度、事件日志、产物核验、对等通信与权限归属；不引入独立守护进程/自建蜂巢控制台/跨设备中继。DSH 继续是唯一会话、审批与工作流所有者；多 Agent 优先融入官方 subagent/agent-team。 |
+| dsh-ccgui | CLI 作为模型 provider + 原生 UI 增强；文档明确 DSH 沙箱管不到 CLI 自己放行的操作，PTC 下工具调用显示为 `run_code`，未覆盖 compact/fork/rewind/运行中插话 | 验证了 provider seam 的语义上限。任何沙箱/审批边界必须如实可见；按功能可关闭与低摩擦入口可借鉴；不能因 UI 丰富而冒充原生深度。 |
+| dsh-oh-my-claude | Claude 专属原生协议（stream-json）；保留登录/hooks/CLAUDE.md/MCP/限流，支持原生会话续接、rewind、memory、提示词历史、SSH 工作区、权限模式映射，入口集中 | 单一 Agent 深度专精有真实价值；专用能力留在专用包，不硬编码进 core。保留外部 Agent 配置与登录；按 ACP 实际声明的能力做 DevEco 原生功能（如 session list/fork/resume），不照搬 Claude 私有特性。 |
+| dsh-acp-adapter | 通用 ACP 原生复用：DSH 管输入准入/持久化/宿主工具/审批/原生渲染，ACP 管 loop/模型/上下文/原生工具；使用 inbox/pre-step/`sessionProjections`/`Session.seq` 水位与宿主 permissions 投影；运行中注入须 ACP 明确安全支持，否则取消并等结算；同目标输入至多派发一次，未知结果先核对；fork 验证父绑定/空闲/切点/真实能力；Native Assistant/ToolCallTree 渲染复用；显式 Handoff；npm 调研版本指向 DSH 0.2.2-rc.5 一代，rc.3 兼容性待核实 | **最直接的架构标杆与竞争基准**。验证“外部 Agent 主权 + DSH 原生工作流”方向，也显示我们 v0.1.5 大部分仍在 LLM provider seam。v0.2 前必须评估更深层原生复用，而不是继续在 provider 层堆 UI；若其跟进当前 DSH 且覆盖足够，应避免重复通用 ACP 层，专注专用包、双向能力桥或贡献。 |
+
+### 必须纳入下一阶段的设计约束
+
+1. **身份与输入语义**：区分“新输入已派发/结果未知/需核对”，同目标输入至多一次；结果未知不能盲目重发或重建。当前 v0.1.5 的重连只解决传输，不解决派发幂等。
+2. **原生能力优先**：工具/审批/渲染/会话事件优先复用 DSH 公共能力或 ACP 真实声明的能力；不能伪造宿主执行事件，不能用包装卡片掩盖能力缺口。DevEco 已 advertise 的 `session/list`、`fork`、`resume` 等应作为 v0.2 候选项，但 fork/交接须验证切点、绑定与空闲状态。
+3. **审批与沙箱边界**：外部 Agent 自身权限不由 DSH 沙箱自动覆盖；DSH 只治理进入宿主的操作。反向工具桥必须由宿主侧按调用做审批/审计/白名单；消息不携带权限。
+4. **原生化 UI 与极简**：未来多 Agent/任务/工具展示优先组合 DSH 原生 Assistant/ToolCallTree/审批/团队视图；默认不出现，只在激活时显示必要状态，复杂面板按需展开。不要先造独立控制台。
+5. **方向重点**：DevEco 是首个测试载体而非边界；底座与协议层要服务更多 Agent/协议。我们可形成差异的是：最不侵入外部 Agent 的原生体验、DSH 能力向外的受控双向桥、可逆可验证、按需极简与当前版本跟进。竞争不构成不做理由，但基线（会话/审批/输入/原生展示/恢复）必须达到并超过，否则应复用、收敛或回馈上游。

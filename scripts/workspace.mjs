@@ -49,6 +49,11 @@ function test() {
   }
 }
 
+function compatProbe() {
+  console.log('\n[compat] DSH packages, SDK contracts and runtime surface')
+  run([join(root, 'scripts', 'compat-probe.mjs')], root)
+}
+
 switch (command) {
   case 'build':
     build()
@@ -60,8 +65,12 @@ switch (command) {
     test()
     break
   case 'verify':
+    compatProbe()
     build()
     test()
+    break
+  case 'compat':
+    compatProbe()
     break
   default:
     console.error(`unknown command: ${command}`)

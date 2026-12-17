@@ -40,5 +40,5 @@ DevEco Code CLI 只在实际使用 DevEco Agent 时才启动，但需要本机�
 - 没有内置/外部分类和启用开关；
 - 当前仅支持 ACP 协议；非敏感环境变量和系统 shell 开关已可编辑，密钥环境变量、图标和自定义 shell 类型尚未提供；请勿把密钥写入环境变量。
 - 图片与用户全局指令转发只作用于当前请求，不写 profile 或 DevEco/OpenCode 配置；插件卸载/禁用后原生 DSH 控件、路由、会话与子进程恢复，外部 Agent 配置保持原样；
-- 尚未实现通用 DSH 工具执行、完整 DSH system prompt/历史转发、工具卡投影、subagent/团队/Goal；v0.1.5 只读 skills 桥未同步 `dsh-tool-skill` consumer 的 `excludedSkills`/工具可见性限制，也未桥接 skills 相对资源文件。
+- 尚未实现通用 DSH 工具执行、完整 DSH system prompt/历史转发、工具卡投影、subagent/团队/Goal；v0.1.6 只读 skills 桥已对齐 `dsh-tool-skill` 的 `excludedSkills` 与 `usable()` 主机亲和限制并报告不完整快照，但仍不桥接 skill 相对资源文件；技能正文会进入外部 Agent 模型上下文（含云端模型）；外部 Agent 自己的工具仍由其权限模式/配置决定，不受 DSH 沙箱自动约束。
 - 权限桥 fail closed：DSH 一次性允许只映射 ACP `allow_once`，不会升级为 `allow_always`；ACP 权限请求没有拒绝选项时取消当前轮（`RUNTIME_PERMISSION_UNAVAILABLE`）；DSH 暂无持久“总是允许”通道，外部工具调用不会投影为 DSH 工具卡。

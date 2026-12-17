@@ -39,7 +39,7 @@ The controls measure the composer row and collapse in this order when space runs
 
 ## Limitations
 
-- Agents are ACP-only in v0.1.5; non-secret environment variables and the boolean system-shell mode are editable, while secret environment variables, icons and custom shell types/executables are not.
+- Agents are ACP-only in v0.1.6; non-secret environment variables and the boolean system-shell mode are editable, while secret environment variables, icons and custom shell types/executables are not.
 - The DSH tool bridge selector defaults to Off. Choosing “Skills (read-only MCP)” persists `toolBridge: 'skills'`; the change is runtime-affecting and requires restarting the Agent's runtime. Changing it back to Off clears the setting; the Settings form language dictionaries are checked for key parity in tests.
 - Deleting a seeded package default is persistent until “Restore package defaults” is invoked; restore only adds missing definitions and does not overwrite existing ones.
 - Runtime-affecting edits or removal of an active Agent close that Agent's existing ACP sessions; metadata-only edits do not.

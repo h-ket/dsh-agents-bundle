@@ -595,3 +595,13 @@ v0.1.5 的核心新特性——按会话、默认关闭的只读 skills MCP 桥�
 - **回归结果**：`node scripts/workspace.mjs verify` **85 个测试通过**（由 79 增至 85；runtime-acp 10→14、agent-tool-bridge 2→3、agent-catalog 19→20），尚未 commit/打 tag。
 - **仍开放**：M1c/M2/H4/M5；V6、V7、V8/G6 的 excludedSkills/usable 对齐、G4；V17 安全属性/生命周期测试、V18 错误卫生、V19 内存上限、V21+ 协议与可读性项；V9 已有代码修复但未新增 mock inject 抛错测试。
 - **对审查的评价**：三审/四审均为有效发现，特别是 G1/G2 事件管线、V2 连接自愈、V4 配置写竞态、V11 快照完整性；开发模型认可并已优先修复。审查在 v0.1.5 实现完成后追加，本轮在提交前完成吸收。
+
+---
+
+## v0.1.6 复审遗留项处置记录：DeepSeek V4.1 Flash 1214
+
+按 v0.1.6 “可信的通用底座”方向闭环上一记录中仍开放的项，详见 [execution-record-v0.1.6.md](execution-record-v0.1.6.md)。
+
+- **已落地**：V6（初始化占位/并发保护）、V7（effort 预检与半应用防护）、G4 的关键窗口（初始化期间 release 中止并清理）、V8/G6（加载 consumer 的 excludedSkills 并集与 usable() 亲和过滤）、V15/G19（RUNTIME_* 错误码归一）、V16（reconcile/unregister 隔离）、V17 主要缺口（1MiB/413、RUNTIME_TOOL_BRIDGE_UNAVAILABLE、bridge 生命周期/错误重试、超时、取消、并发上限、关闭幂等）、V18/G13（错误卫生，日志与受控错误）、V19（默认 8 并发 + 体积预检）、V21 主要形状校验、V22（requestId 取消）、V23（fallback 不升级持久拒绝）、V24（provider 校验 fail-closed 与 RPC 注册日志）、M1c（指令去重绑定持久化）、M2（rc.3 锁/类型）、M3/H4（compat-probe）、M5（smoke-capabilities）。
+- **仍开放**：V29 人工持有迭代器不消费时 generator 清理（shipped for-await 正常）；V25/V26 a11y/i18n、V27 真实 CLI 全能力 smoke/CI、V28 打包边缘、V30 其余格式细项；V21+ 完整 MCP 规范（SSE/progress/resources/prompts）与真实 GUI 回归。不宣称 v0.1.6 已解决所有低优先级观察项。
+- **验证**：101 个自动化测试通过；`compat:probe` 与 `smoke:capabilities` 通过；v0.1.6 仍以 LLM provider seam 交付，v0.2 原生深度接入作为 ADR 决策出口而非既成事实。
