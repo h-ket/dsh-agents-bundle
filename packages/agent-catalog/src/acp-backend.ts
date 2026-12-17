@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
-import type { RuntimeCapability, RuntimeMcpServer, RuntimeModel } from 'dsh-agent-runtime'
+import type { AgentRuntime, RuntimeCapability, RuntimeMcpServer, RuntimeModel } from 'dsh-agent-runtime'
 import { AcpAgentRuntime, StdioAcpTransport } from 'dsh-runtime-acp'
 import {
   AgentRuntimeLlmAdapter,
@@ -49,6 +49,9 @@ function sessionFingerprintOf(definition: AgentDefinition): string {
   const env = Object.entries(definition.launch.env ?? {}).sort(([left], [right]) => (
     left < right ? -1 : left > right ? 1 : 0
   ))
+  const secretEnv = Object.entries(definition.launch.secretEnv ?? {}).sort(([left], [right]) => (
+    left < right ? -1 : left > right ? 1 : 0
+  ))
   return createHash('sha256').update(JSON.stringify({
     protocol: definition.protocol,
     platform: process.platform,
@@ -56,6 +59,7 @@ function sessionFingerprintOf(definition: AgentDefinition): string {
     args: definition.launch.args,
     cwd: definition.launch.cwd ?? null,
     env,
+    secretEnv,
     shell: definition.launch.shell ?? null,
   })).digest('hex')
 }
@@ -79,10 +83,15 @@ function errorDetails(error: unknown): string[] {
   return details
 }
 
-function createAcpRuntime(definition: AgentDefinition): AcpAgentRuntime {
+function createAcpRuntime(
+  definition: AgentDefinition,
+  context?: AgentBackendContext,
+): AcpAgentRuntime {
   const hasAcpModes = definition.modes.some((mode) => mode.acpModeId !== undefined)
   const capabilities = definition.capabilities
     ?? [...BASE_CAPABILITIES, ...(hasAcpModes ? ['modes' as const] : [])]
+  const secretEnv = definition.launch.secretEnv
+  const hasSecretEnv = secretEnv !== undefined && Object.keys(secretEnv).length > 0
   return new AcpAgentRuntime({
     id: definition.id,
     displayName: definition.name,
@@ -91,6 +100,16 @@ function createAcpRuntime(definition: AgentDefinition): AcpAgentRuntime {
       args: [...definition.launch.args],
       ...(definition.launch.cwd === undefined ? {} : { cwd: definition.launch.cwd }),
       ...(definition.launch.env === undefined ? {} : { env: definition.launch.env }),
+      ...(hasSecretEnv
+        ? {
+            envProvider: async (signal) => {
+              if (context?.resolveSecretEnv === undefined) {
+                throw new Error('DSH credentials resolver is unavailable for secret environment references')
+              }
+              return await context.resolveSecretEnv(secretEnv as Readonly<Record<string, string>>, signal)
+            },
+          }
+        : {}),
       shell: definition.launch.shell ?? process.platform === 'win32',
     }),
     capabilities,
@@ -106,11 +125,13 @@ function createAcpRuntime(definition: AgentDefinition): AcpAgentRuntime {
 async function probeAcpAgent(
   definition: AgentDefinition,
   signal: AbortSignal,
+  context?: AgentBackendContext,
+  createRuntime: AcpRuntimeFactory = createAcpRuntime,
 ): Promise<AgentBackendProbeResult> {
   if (signal.aborted) throw new Error('agent connection test was cancelled')
-  const runtime = createAcpRuntime(definition)
+  const runtime = createRuntime(definition, context)
   const abort = () => {
-    void runtime.dispose().catch(() => {})
+    void runtime.dispose?.().catch(() => {})
   }
   signal.addEventListener('abort', abort, { once: true })
   try {
@@ -142,15 +163,16 @@ async function probeAcpAgent(
     )
   } finally {
     signal.removeEventListener('abort', abort)
-    await runtime.dispose().catch(() => {})
+    await runtime.dispose?.().catch(() => {})
   }
 }
 
 async function activateAcpAgent(
   definition: AgentDefinition,
   context: AgentBackendContext,
+  createRuntime: AcpRuntimeFactory = createAcpRuntime,
 ): Promise<ActiveAgentBackend> {
-  const runtime = createAcpRuntime(definition)
+  const runtime = createRuntime(definition, context)
   let currentDefinition = definition
   const fallbackModel = currentFallbackModel(definition)
   const routes: RuntimeLlmRoute[] = definition.modes.map((mode) => ({
@@ -187,13 +209,14 @@ async function activateAcpAgent(
   const ensureMcpServers = async (
     dshSessionId: string,
   ): Promise<readonly RuntimeMcpServer[] | undefined> => {
-    if (currentDefinition.toolBridge !== 'skills') return undefined
+    const mode = currentDefinition.toolBridge
+    if (mode !== 'skills' && mode !== 'context') return undefined
     if (context.openToolBridge === undefined) {
       throw new Error('the DSH skills tool bridge is not available in this composition')
     }
     let pending = toolBridges.get(dshSessionId)
     if (pending === undefined) {
-      pending = context.openToolBridge(dshSessionId)
+      pending = context.openToolBridge(dshSessionId, mode)
       toolBridges.set(dshSessionId, pending)
     }
     try {
@@ -276,14 +299,26 @@ async function activateAcpAgent(
           // Bridge cleanup is best-effort.
         }
       }))
-      await runtime.dispose().catch(() => {})
+      await runtime.dispose?.().catch(() => {})
     },
   }
 }
 
-/** Generic ACP backend usable by any ACP agent definition. */
-export const acpAgentBackend: AgentBackend = {
-  protocol: 'acp',
-  probe: probeAcpAgent,
-  activate: activateAcpAgent,
+type AcpRuntimeFactory = (definition: AgentDefinition, context?: AgentBackendContext) => AgentRuntime
+
+/**
+ * Create an ACP backend. The default factory builds the real AcpAgentRuntime;
+ * embedded callers/tests may supply another AgentRuntime implementation.
+ */
+export function createAcpAgentBackend(
+  createRuntime: AcpRuntimeFactory = createAcpRuntime,
+): AgentBackend {
+  return {
+    protocol: 'acp',
+    probe: (definition, signal, context) => probeAcpAgent(definition, signal, context, createRuntime),
+    activate: (definition, context) => activateAcpAgent(definition, context, createRuntime),
+  }
 }
+
+/** Generic ACP backend usable by any ACP agent definition. */
+export const acpAgentBackend: AgentBackend = createAcpAgentBackend()

@@ -29,6 +29,7 @@ import {
   type RuntimePromptOptions,
   type RuntimeSession,
   type RuntimeSessionOptions,
+  type RuntimeSessionSummary,
 } from 'dsh-agent-runtime'
 import type { AcpTransport } from './transport.js'
 
@@ -270,6 +271,7 @@ export class AcpAgentRuntime implements AgentRuntime {
   private connecting: Promise<ClientConnection> | undefined
   private initializeResponse: InitializeResponse | undefined
   private disposed = false
+  private disposePromise: Promise<void> | undefined
   private readonly sessions = new Map<string, AcpSessionState>()
 
   constructor(private readonly options: AcpRuntimeOptions) {
@@ -562,6 +564,83 @@ export class AcpAgentRuntime implements AgentRuntime {
     return session
   }
 
+  /**
+   * List sessions when the connected ACP agent advertises
+   * `sessionCapabilities.list`. Used only for reconciliation/diagnostics; it
+   * never mutates external session state.
+   */
+  async listSessions(
+    options?: { readonly cwd?: string },
+  ): Promise<readonly RuntimeSessionSummary[]> {
+    this.assertUsable()
+    const connection = await this.ensureConnection()
+    const capabilities = this.initializeResponse?.agentCapabilities as
+      | { sessionCapabilities?: { list?: unknown } }
+      | undefined
+    const listCapability = capabilities?.sessionCapabilities?.list
+    if (listCapability === undefined || listCapability === null || listCapability === false) {
+      throw new AgentRuntimeError(
+        'CAPABILITY_UNSUPPORTED',
+        'ACP agent does not advertise session/list',
+      )
+    }
+    type RawSessionList = {
+      readonly sessions?: readonly {
+        readonly sessionId?: unknown
+        readonly cwd?: unknown
+        readonly title?: unknown
+        readonly updatedAt?: unknown
+      }[]
+      readonly nextCursor?: unknown
+    }
+    const sessions = new Map<string, RuntimeSessionSummary>()
+    const seenCursors = new Set<string>()
+    let cursor: string | undefined
+    let completed = false
+    for (let page = 0; page < 100; page += 1) {
+      const response = await connection.agent.request<RawSessionList>(methods.agent.session.list, {
+        ...(options?.cwd === undefined ? {} : { cwd: options.cwd }),
+        ...(cursor === undefined ? {} : { cursor }),
+      })
+      if (response === null || typeof response !== 'object' || !Array.isArray(response.sessions)) {
+        throw new AgentRuntimeError('PROTOCOL_ERROR', 'session/list returned a malformed response')
+      }
+      for (const item of response.sessions) {
+        if (item === null || typeof item !== 'object'
+          || typeof item.sessionId !== 'string' || item.sessionId.length === 0
+          || typeof item.cwd !== 'string'
+          || (item.title !== undefined && item.title !== null && typeof item.title !== 'string')
+          || (item.updatedAt !== undefined && item.updatedAt !== null && typeof item.updatedAt !== 'string')) {
+          throw new AgentRuntimeError('PROTOCOL_ERROR', 'session/list returned a malformed session entry')
+        }
+        if (sessions.has(item.sessionId)) continue
+        sessions.set(item.sessionId, {
+          id: item.sessionId,
+          cwd: item.cwd,
+          ...(typeof item.title === 'string' ? { title: item.title } : {}),
+          ...(typeof item.updatedAt === 'string' ? { updatedAt: item.updatedAt } : {}),
+        })
+      }
+      const next = response?.nextCursor
+      if (next === undefined || next === null) {
+        completed = true
+        break
+      }
+      if (typeof next !== 'string' || next.length === 0) {
+        throw new AgentRuntimeError('PROTOCOL_ERROR', 'session/list returned a malformed cursor')
+      }
+      if (next === cursor || seenCursors.has(next)) {
+        throw new AgentRuntimeError('PROTOCOL_ERROR', 'session/list returned a repeated cursor')
+      }
+      seenCursors.add(next)
+      cursor = next
+    }
+    if (!completed) {
+      throw new AgentRuntimeError('PROTOCOL_ERROR', 'session/list exceeded the maximum page limit')
+    }
+    return [...sessions.values()]
+  }
+
   async *prompt(
     sessionId: string,
     input: RuntimePromptInput,
@@ -738,12 +817,40 @@ export class AcpAgentRuntime implements AgentRuntime {
     pending.resolve(optionId)
   }
 
-  async dispose(): Promise<void> {
-    if (this.disposed) return
+  dispose(): Promise<void> {
+    if (this.disposePromise !== undefined) return this.disposePromise
+    this.disposePromise = this.disposeInternal()
+    return this.disposePromise
+  }
+
+  private async disposeInternal(): Promise<void> {
     this.disposed = true
+    const connecting = this.connecting
     this.connection?.close()
     this.connection = undefined
-    await this.options.transport.close?.()
+    try {
+      await this.options.transport.close?.()
+    } catch {
+      // Transport cleanup is best-effort; sessions below are still released.
+    }
+    if (connecting !== undefined) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          connecting.then(() => {}, () => {}),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 5_000)
+          }),
+        ])
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
+    }
+    // A connection whose setup raced the dispose must not survive as an orphan.
+    const lateConnection = (this as unknown as { connection?: ClientConnection }).connection
+    lateConnection?.close()
+    this.connection = undefined
+    await Promise.resolve(this.options.transport.close?.()).catch(() => {})
     for (const [sessionId, state] of this.sessions) {
       state.queue.close()
       for (const pending of state.pendingPermissions.values()) pending.resolve(undefined)
@@ -796,6 +903,7 @@ export class AcpAgentRuntime implements AgentRuntime {
 
       const connection = await this.options.transport.connect(app)
       try {
+        if (this.disposed) throw new AgentRuntimeError('SESSION_CLOSED', 'ACP runtime was disposed')
         const initialized = await connection.agent.request<InitializeResponse>(methods.agent.initialize, {
           protocolVersion: PROTOCOL_VERSION,
           clientCapabilities: {},
@@ -807,6 +915,7 @@ export class AcpAgentRuntime implements AgentRuntime {
             `agent negotiated unsupported ACP version ${initialized.protocolVersion}`,
           )
         }
+        if (this.disposed) throw new AgentRuntimeError('SESSION_CLOSED', 'ACP runtime was disposed')
         this.initializeResponse = initialized
         const agentInfo = initialized.agentInfo
         const requestedCapabilities = this.options.capabilities ?? DEFAULT_CAPABILITIES
@@ -818,6 +927,7 @@ export class AcpAgentRuntime implements AgentRuntime {
           ...(agentInfo?.version === undefined ? {} : { version: agentInfo.version }),
           capabilities,
         }
+        if (this.disposed) throw new AgentRuntimeError('SESSION_CLOSED', 'ACP runtime was disposed')
         this.connection = connection
         return connection
       } catch (error) {
@@ -827,7 +937,9 @@ export class AcpAgentRuntime implements AgentRuntime {
     })()
 
     try {
-      return await this.connecting
+      const connection = await this.connecting
+      this.assertUsable()
+      return connection
     } finally {
       this.connecting = undefined
     }

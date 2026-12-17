@@ -1116,3 +1116,145 @@ test('clears a definitively dead binding and creates a new session on the next t
     fingerprint: 'fp-1',
   })
 })
+
+test('clears a binding when session/list confirms the saved external session is missing', async () => {
+  const binding = {
+    runtimeId: 'scripted',
+    runtimeSessionId: 'rt-missing',
+    cwd: '/workspace/project',
+    fingerprint: 'fp-list',
+  }
+  const saved = new Map([['dsh-list-missing', binding]])
+  const runtime = new ScriptedRuntime()
+  runtime.resumeError = new Error('transient transport failure')
+  let listOptions
+  runtime.listSessions = async (options) => {
+    listOptions = options
+    return []
+  }
+  const adapter = createAdapter(runtime, {
+    sessionBindings: {
+      load: (id) => saved.get(id),
+      save: (id, value) => { saved.set(id, value) },
+      remove: (id) => { saved.delete(id) },
+    },
+    sessionFingerprint: 'fp-list',
+  })
+  await assert.rejects(
+    () => collect(adapter, {
+      provider: 'scripted-build', model: 'model-a', sessionId: 'dsh-list-missing',
+      messages: [userMessage('first')],
+    }),
+    (error) => error instanceof LlmError
+      && error.code === 'RUNTIME_RESUME_FAILED'
+      && /cleared/.test(error.message),
+  )
+  assert.deepEqual(listOptions, { cwd: '/workspace/project' })
+  assert.equal(saved.has('dsh-list-missing'), false)
+  runtime.resumeError = undefined
+  await collect(adapter, {
+    provider: 'scripted-build', model: 'model-a', sessionId: 'dsh-list-missing',
+    messages: [userMessage('start again')],
+  })
+  assert.equal(runtime.created.length, 1)
+  assert.equal(saved.get('dsh-list-missing')?.runtimeSessionId, 'rt-1')
+  await adapter.dispose()
+})
+
+test('keeps a binding when session/list still lists it or lookup fails', async () => {
+  const binding = {
+    runtimeId: 'scripted',
+    runtimeSessionId: 'rt-still-there',
+    cwd: '/workspace/project',
+    fingerprint: 'fp-list-keep',
+  }
+  const saved = new Map([['dsh-list-keep', binding]])
+  const runtime = new ScriptedRuntime()
+  runtime.resumeError = new Error('transient transport failure')
+  const adapter = createAdapter(runtime, {
+    sessionBindings: {
+      load: (id) => saved.get(id),
+      save: (id, value) => { saved.set(id, value) },
+      remove: (id) => { saved.delete(id) },
+    },
+    sessionFingerprint: 'fp-list-keep',
+  })
+  runtime.listSessions = async () => [{ id: 'rt-still-there', cwd: '/workspace/project' }]
+  await assert.rejects(
+    () => collect(adapter, {
+      provider: 'scripted-build', model: 'model-a', sessionId: 'dsh-list-keep',
+      messages: [userMessage('first')],
+    }),
+    /kept for retry/,
+  )
+  assert.equal(saved.has('dsh-list-keep'), true)
+  runtime.listSessions = async () => { throw new Error('session/list unavailable') }
+  await assert.rejects(
+    () => collect(adapter, {
+      provider: 'scripted-build', model: 'model-a', sessionId: 'dsh-list-keep',
+      messages: [userMessage('second')],
+    }),
+    /kept for retry/,
+  )
+  assert.equal(saved.has('dsh-list-keep'), true)
+  await adapter.dispose()
+})
+
+test('release during resume or list reconciliation consistently reports RUNTIME_SESSION_RELEASED', async () => {
+  for (const stage of ['resume', 'list']) {
+    const binding = {
+      runtimeId: 'scripted',
+      runtimeSessionId: 'rt-cancel-stage',
+      cwd: '/workspace/project',
+      fingerprint: 'fp-cancel-stage',
+    }
+    const saved = new Map([['dsh-cancel-stage', binding]])
+    const runtime = new ScriptedRuntime()
+    let enteredResolve
+    let releaseGate
+    const entered = new Promise((resolve) => { enteredResolve = resolve })
+    const gate = new Promise((resolve) => { releaseGate = resolve })
+    if (stage === 'resume') {
+      runtime.resumeSession = async () => {
+        enteredResolve()
+        await gate
+        return {
+          id: 'rt-cancel-stage',
+          runtimeId: 'scripted',
+          cwd: '/workspace/project',
+          status: 'ready',
+          mode: 'build',
+          model: 'model-a',
+        }
+      }
+    } else {
+      runtime.resumeError = new Error('transient resume failure')
+      runtime.listSessions = async () => {
+        enteredResolve()
+        await gate
+        return []
+      }
+    }
+    const adapter = createAdapter(runtime, {
+      sessionBindings: {
+        load: (id) => saved.get(id),
+        save: (id, value) => { saved.set(id, value) },
+        remove: (id) => { saved.delete(id) },
+      },
+      sessionFingerprint: 'fp-cancel-stage',
+    })
+    const pending = collect(adapter, {
+      provider: 'scripted-build',
+      model: 'model-a',
+      sessionId: 'dsh-cancel-stage',
+      messages: [userMessage(stage)],
+    }).then(() => undefined, (error) => error)
+    await entered
+    const releasing = adapter.releaseSession('dsh-cancel-stage')
+    releaseGate()
+    await releasing
+    const error = await pending
+    assert.equal(error?.code, 'RUNTIME_SESSION_RELEASED', `${stage} cancel code`)
+    await adapter.dispose()
+  }
+})

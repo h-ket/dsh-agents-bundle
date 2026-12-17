@@ -39,8 +39,8 @@ The controls measure the composer row and collapse in this order when space runs
 
 ## Limitations
 
-- Agents are ACP-only in v0.1.6; non-secret environment variables and the boolean system-shell mode are editable, while secret environment variables, icons and custom shell types/executables are not.
-- The DSH tool bridge selector defaults to Off. Choosing “Skills (read-only MCP)” persists `toolBridge: 'skills'`; the change is runtime-affecting and requires restarting the Agent's runtime. Changing it back to Off clears the setting; the Settings form language dictionaries are checked for key parity in tests.
+- Agents are ACP-only in v0.1.7; plain environment variables, `secretEnv` credential references (`NAME=REF`) and the boolean system-shell mode are editable, while icons and custom shell types/executables are not. Only reference names are stored/transmitted; secrets stay in DSH `ctx.credentials`.
+- The DSH tool bridge selector defaults to Off. “Skills (read-only MCP)” persists `toolBridge: 'skills'`; “Skills + Goal (read-only MCP)” persists `toolBridge: 'context'` (skills plus read-only current Goal). The change is runtime-affecting and requires restarting the Agent's runtime; returning to Off clears the setting. The Settings form language dictionaries are checked for key parity in tests.
 - Deleting a seeded package default is persistent until “Restore package defaults” is invoked; restore only adds missing definitions and does not overwrite existing ones.
 - Runtime-affecting edits or removal of an active Agent close that Agent's existing ACP sessions; metadata-only edits do not.
 - The custom Model menu is an overlay, not the shipped model component; it does not reproduce the shipped search field. `/model` remains the shipped command.

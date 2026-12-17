@@ -45,6 +45,8 @@ export interface SkillsMcpServerOptions {
   readonly maxConcurrentRequests?: number
   readonly version?: string
   readonly onError?: (error: unknown, context?: { readonly tool?: string }) => void
+  /** Additional read-only tools registered alongside the skills adapter. */
+  readonly extraTools?: readonly ToolBridgeTool[]
 }
 
 export interface RunningSkillsMcpServer {
@@ -291,7 +293,7 @@ export async function startToolBridgeServer(
   const endpointPath = `/mcp/${token}`
   const mcpSessionId = randomBytes(16).toString('hex')
   const serverName = options.serverName ?? 'dsh'
-  const version = options.version ?? '0.1.6'
+  const version = options.version ?? '0.1.7'
   const toolTimeoutMs = options.toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS
   const maxConcurrentRequests = options.maxConcurrentRequests ?? DEFAULT_MAX_CONCURRENT_REQUESTS
   const expectedPath = Buffer.from(endpointPath)
@@ -594,7 +596,7 @@ export async function startSkillsMcpServer(
     },
   ]
   return startToolBridgeServer({
-    tools,
+    tools: [...tools, ...(options.extraTools ?? [])],
     serverName: options.serverName ?? 'dsh',
     ...(options.token === undefined ? {} : { token: options.token }),
     ...(options.toolTimeoutMs === undefined ? {} : { toolTimeoutMs: options.toolTimeoutMs }),

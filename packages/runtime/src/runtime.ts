@@ -6,6 +6,7 @@ import type {
   RuntimePromptOptions,
   RuntimeSession,
   RuntimeSessionOptions,
+  RuntimeSessionSummary,
 } from './types.js'
 
 /**
@@ -18,6 +19,8 @@ export interface AgentRuntime {
   health(): Promise<RuntimeHealth>
   createSession(options: RuntimeSessionOptions): Promise<RuntimeSession>
   resumeSession?(sessionId: string, options?: Partial<RuntimeSessionOptions>): Promise<RuntimeSession>
+  /** Optional session listing used for reconciliation when the runtime supports it. */
+  listSessions?(options?: { readonly cwd?: string }): Promise<readonly RuntimeSessionSummary[]>
   prompt(
     sessionId: string,
     input: RuntimePromptInput,

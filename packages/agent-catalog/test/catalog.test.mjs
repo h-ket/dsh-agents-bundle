@@ -5,10 +5,13 @@ import { LlmAdapter, LlmRuntime } from '@deepseek-ai/dsh-llm'
 import AgentRuntimeRegistry from 'dsh-agent-runtime'
 import AgentCatalog, {
   canResolveDshImage,
+  createAcpAgentBackend,
   resolveDshImage,
   resolveDshPermission,
+  startDshReadOnlyBridge,
   startDshSkillsBridge,
 } from '../dist/index.js'
+import { activationFingerprintOf } from '../dist/service.js'
 
 class FakeAgents extends Service {
   constructor(ctx) {
@@ -39,6 +42,20 @@ class FakeConnection extends Service {
 class FakeWebServer extends Service {
   constructor(ctx) {
     super(ctx, 'webServer')
+  }
+}
+
+class FakeCredentials extends Service {
+  constructor(ctx) {
+    super(ctx, 'credentials')
+    this.values = new Map()
+    this.calls = []
+  }
+
+  async resolve(ref) {
+    this.calls.push(String(ref))
+    const value = this.values.get(ref)
+    return value === undefined ? undefined : { value, source: 'fake' }
   }
 }
 
@@ -260,6 +277,236 @@ test('exposes toolBridge in the Agent view and validates its values', async () =
   }
 })
 
+test('accepts and exposes the skills+goal context bridge mode', async () => {
+  const env = await setup({ customAgents: [customAgent({ toolBridge: 'context' })] })
+  try {
+    const agents = await env.ctx.agentCatalog.list()
+    assert.equal(agents[0]?.toolBridge, 'context')
+  } finally {
+    await env.dispose()
+  }
+})
+
+test('validates secretEnv references without exposing secret values in AgentView', async () => {
+  const env = await setup({ customAgents: [customAgent({ id: 'secret-agent' })] })
+  try {
+    env.catalogFiber.entry = { id: 'agent-catalog' }
+    await env.ctx.agentCatalog.save(customAgent({
+      id: 'secret-agent',
+      launch: {
+        command: 'custom-agent',
+        args: ['acp'],
+        env: { SAFE_FLAG: '1' },
+        secretEnv: { API_TOKEN: 'DSH_REF_TOKEN' },
+      },
+    }), new AbortController().signal)
+    const listed = await env.ctx.agentCatalog.list()
+    assert.deepEqual(listed[0].launch.secretEnv, { API_TOKEN: 'DSH_REF_TOKEN' })
+    assert.equal(JSON.stringify(listed[0]).includes('super-secret-value'), false)
+    await assert.rejects(
+      () => env.ctx.agentCatalog.save(customAgent({
+        id: 'secret-agent',
+        launch: { command: 'custom-agent', args: ['acp'], secretEnv: { API_TOKEN: 'bad-ref' } },
+      }), new AbortController().signal),
+      /secretEnv/,
+    )
+    await assert.rejects(
+      () => env.ctx.agentCatalog.save(customAgent({
+        id: 'secret-agent',
+        launch: {
+          command: 'custom-agent', args: ['acp'],
+          env: { API_TOKEN: 'plain' }, secretEnv: { API_TOKEN: 'REF_TOKEN' },
+        },
+      }), new AbortController().signal),
+      /must not override/,
+    )
+    await assert.rejects(
+      () => env.ctx.agentCatalog.save(customAgent({
+        id: 'secret-agent',
+        launch: { command: 'custom-agent', args: ['acp'], env: { 'BAD NAME': '1' } },
+      }), new AbortController().signal),
+      /launch\.env name/,
+    )
+    await assert.rejects(
+      () => env.ctx.agentCatalog.save(customAgent({
+        id: 'secret-agent',
+        launch: {
+          command: 'custom-agent', args: ['acp'],
+          env: { Path: 'plain' }, secretEnv: { PATH: 'REF_TOKEN' },
+        },
+      }), new AbortController().signal),
+      /case-insensitively/,
+    )
+    await assert.rejects(
+      () => env.ctx.agentCatalog.save(customAgent({
+        id: 'secret-agent',
+        launch: {
+          command: 'custom-agent', args: ['acp'],
+          secretEnv: { PATH: 'REF_ONE', Path: 'REF_TWO' },
+        },
+      }), new AbortController().signal),
+      /differ only by case/,
+    )
+  } finally {
+    await env.dispose()
+  }
+})
+
+test('activation fingerprints ignore env/secretEnv key order but detect value/reference changes', () => {
+  const base = customAgent({
+    id: 'fingerprint-agent',
+    launch: {
+      command: 'agent',
+      args: ['acp'],
+      env: { B: '2', A: '1' },
+      secretEnv: { Z_REF: 'REF_Z', A_REF: 'REF_A' },
+    },
+  })
+  const reordered = customAgent({
+    id: 'fingerprint-agent',
+    launch: {
+      command: 'agent',
+      args: ['acp'],
+      env: { A: '1', B: '2' },
+      secretEnv: { A_REF: 'REF_A', Z_REF: 'REF_Z' },
+    },
+  })
+  assert.equal(activationFingerprintOf(base), activationFingerprintOf(reordered))
+  assert.notEqual(
+    activationFingerprintOf(base),
+    activationFingerprintOf(customAgent({
+      ...base,
+      launch: { ...base.launch, env: { A: '1', B: 'changed' } },
+    })),
+  )
+  assert.notEqual(
+    activationFingerprintOf(base),
+    activationFingerprintOf(customAgent({
+      ...base,
+      launch: { ...base.launch, secretEnv: { A_REF: 'REF_A', Z_REF: 'REF_CHANGED' } },
+    })),
+  )
+})
+
+test('resolves secretEnv references through DSH credentials at backend probe time', async () => {
+  const env = await setup({})
+  const credentialsFiber = await env.ctx.plugin(FakeCredentials)
+  try {
+    env.ctx.credentials.values.set('DSH_REF_TOKEN', 'super-secret-value')
+    let resolved
+    const disposeBackend = env.ctx.agentCatalog.registerBackend({
+      protocol: 'secret-probe',
+      async probe(definition, _signal, context) {
+        resolved = await context.resolveSecretEnv(definition.launch.secretEnv)
+        return { modes: [{ id: 'default', label: 'Default' }], models: [] }
+      },
+      async activate() { throw new Error('not used') },
+    })
+    try {
+      await env.ctx.agentCatalog.probe({
+        id: 'secret-probe-agent',
+        name: 'Secret Probe',
+        protocol: 'secret-probe',
+        launch: { command: 'unused', args: [], secretEnv: { API_TOKEN: 'DSH_REF_TOKEN' } },
+        modes: [],
+      }, new AbortController().signal)
+      assert.deepEqual(resolved, { API_TOKEN: 'super-secret-value' })
+      assert.deepEqual(env.ctx.credentials.calls, ['DSH_REF_TOKEN'])
+
+      for (const invalidValue of ['', 123, null]) {
+        env.ctx.credentials.values.set('INVALID_REF', invalidValue)
+        await assert.rejects(
+          () => env.ctx.agentCatalog.probe({
+            id: 'invalid-secret-agent',
+            name: 'Invalid Secret',
+            protocol: 'secret-probe',
+            launch: { command: 'unused', args: [], secretEnv: { API_TOKEN: 'INVALID_REF' } },
+            modes: [],
+          }, new AbortController().signal),
+          /not configured/,
+        )
+      }
+      const originalResolve = env.ctx.credentials.resolve.bind(env.ctx.credentials)
+      env.ctx.credentials.resolve = async () => { throw new Error('vault unavailable: secret material') }
+      try {
+        await assert.rejects(
+          () => env.ctx.agentCatalog.probe({
+            id: 'throwing-secret-agent',
+            name: 'Throwing Secret',
+            protocol: 'secret-probe',
+            launch: { command: 'unused', args: [], secretEnv: { API_TOKEN: 'DSH_REF_TOKEN' } },
+            modes: [],
+          }, new AbortController().signal),
+          (error) => /could not resolve the DSH credential reference for API_TOKEN/.test(error.message)
+            && !error.message.includes('secret material'),
+        )
+      } finally {
+        env.ctx.credentials.resolve = originalResolve
+      }
+
+      let missingMessage
+      disposeBackend()
+      const disposeMissing = env.ctx.agentCatalog.registerBackend({
+        protocol: 'secret-missing',
+        async probe(definition, _signal, context) {
+          try {
+            await context.resolveSecretEnv(definition.launch.secretEnv)
+            return { modes: [], models: [] }
+          } catch (error) {
+            missingMessage = error instanceof Error ? error.message : String(error)
+            throw error
+          }
+        },
+        async activate() { throw new Error('not used') },
+      })
+      await assert.rejects(
+        () => env.ctx.agentCatalog.probe({
+          id: 'missing-secret-agent',
+          name: 'Missing Secret',
+          protocol: 'secret-missing',
+          launch: { command: 'unused', args: [], secretEnv: { API_TOKEN: 'UNKNOWN_REF' } },
+          modes: [],
+        }, new AbortController().signal),
+        /not configured/,
+      )
+      assert.match(missingMessage, /UNKNOWN_REF|not configured/)
+      assert.equal(missingMessage.includes('super-secret-value'), false)
+      disposeMissing()
+
+      let unavailableMessage
+      disposeBackend()
+      const disposeNoService = env.ctx.agentCatalog.registerBackend({
+        protocol: 'secret-no-service',
+        async probe(definition, _signal, context) {
+          try {
+            await context.resolveSecretEnv(definition.launch.secretEnv)
+            return { modes: [], models: [] }
+          } catch (error) {
+            unavailableMessage = error instanceof Error ? error.message : String(error)
+            throw error
+          }
+        },
+        async activate() { throw new Error('not used') },
+      })
+      await credentialsFiber.dispose()
+      await assert.rejects(
+        () => env.ctx.agentCatalog.probe({
+          id: 'no-credentials-agent', name: 'No Credentials', protocol: 'secret-no-service',
+          launch: { command: 'unused', args: [], secretEnv: { API_TOKEN: 'DSH_REF_TOKEN' } }, modes: [],
+        }, new AbortController().signal),
+        /credentials service is unavailable/,
+      )
+      assert.match(unavailableMessage, /credentials service is unavailable/)
+      disposeNoService()
+    } finally {
+      disposeBackend()
+    }
+  } finally {
+    try { await credentialsFiber.dispose() } catch {}
+    await env.dispose()
+  }
+})
+
 test('bridges model-invocable DSH skills over a session-scoped MCP endpoint', async () => {
   const agent = { session: { id: 'session-dsh' } }
   const lookups = []
@@ -467,6 +714,166 @@ test('bridges model-invocable DSH skills over a session-scoped MCP endpoint', as
   } finally {
     await handle.close()
   }
+})
+
+test('context bridge adds a read-only goal_get tool and never mutates goals', async () => {
+  const agent = { session: { id: 'goal-session' } }
+  let currentGoal
+  const context = {
+    get(name) {
+      if (name === 'agents') return { get: () => agent }
+      if (name === 'goals') return { get: (received) => { assert.equal(received, agent); return currentGoal } }
+      return undefined
+    },
+  }
+  const handle = await startDshReadOnlyBridge(context, 'dsh-goal-session', {
+    token: 'goal-token',
+    includeGoal: true,
+    maxGoalChars: 200,
+  })
+  try {
+    const server = handle.mcpServers[0]
+    const call = async (body) => (await fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })).json()
+    const tools = await call({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    assert.deepEqual(tools.result.tools.map((tool) => tool.name), ['skills_list', 'skills_load', 'goal_get'])
+    assert.ok(tools.result.tools.every((tool) => tool.annotations?.readOnlyHint === true))
+
+    currentGoal = {
+      id: 'goal-7',
+      revision: 3,
+      objective: 'Ship single-Agent depth',
+      phase: 'active',
+      activation: 'armed',
+      roundsStarted: 2,
+      maxGoalRounds: 12,
+      updatedAt: 1_700_000_000_000,
+    }
+    const active = await call({
+      jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'goal_get', arguments: {} },
+    })
+    assert.equal(active.result.isError, false)
+    assert.match(active.result.content[0].text, /Ship single-Agent depth/)
+    assert.match(active.result.content[0].text, /phase: active/)
+    assert.match(active.result.content[0].text, /rounds: 2\/12/)
+
+    currentGoal = undefined
+    const empty = await call({
+      jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'goal_get', arguments: {} },
+    })
+    assert.equal(empty.result.isError, false)
+    assert.match(empty.result.content[0].text, /No current DSH goal/)
+
+    currentGoal = {
+      id: 'goal-long',
+      revision: 4,
+      objective: '😀'.repeat(300),
+      phase: 'blocked',
+      activation: 'disarmed',
+      roundsStarted: 1,
+      maxGoalRounds: 8,
+      blockedReason: { code: 'needs-input', message: 'Waiting for the user' },
+      updatedAt: 1_700_000_000_000,
+    }
+    const long = await call({
+      jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'goal_get', arguments: {} },
+    })
+    assert.match(long.result.content[0].text, /blockedReason: needs-input — Waiting for the user/)
+    assert.match(long.result.content[0].text, /goal truncated/)
+    assert.doesNotMatch(long.result.content[0].text, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+  } finally {
+    await handle.close()
+  }
+})
+
+test('ACP backend lazily opens, caches, releases and disposes session tool bridges', async () => {
+  const opened = []
+  const closed = []
+  const created = []
+  const prompts = []
+  let runtimeDisposed = 0
+  const runtime = {
+    descriptor: {
+      id: 'mock-acp',
+      displayName: 'Mock ACP',
+      protocol: 'acp',
+      capabilities: ['session', 'modelCatalog', 'approvalBridge'],
+    },
+    async health() { return { status: 'ok' } },
+    async createSession(options) {
+      const id = `acp-${created.length + 1}`
+      created.push({ id, options })
+      return { id, runtimeId: 'mock-acp', cwd: options.cwd, status: 'ready' }
+    },
+    async *prompt(sessionId, input) {
+      prompts.push({ sessionId, text: input.text })
+      yield { type: 'text/delta', sessionId, text: 'hello' }
+      yield { type: 'turn/end', sessionId, stopReason: 'end_turn' }
+    },
+    async cancel() {},
+    async close() {},
+    async dispose() { runtimeDisposed += 1 },
+  }
+  const backend = createAcpAgentBackend(() => runtime)
+  const context = {
+    resolveCwd: () => '/workspace/project',
+    resolvePermission: async () => undefined,
+    openToolBridge: async (sessionId, mode) => {
+      const url = `http://127.0.0.1:${opened.length + 1}/mcp/${mode}`
+      opened.push({ sessionId, mode, url })
+      return {
+        mcpServers: [{ type: 'http', name: 'dsh', url }],
+        close: async () => { closed.push(`${sessionId}:${mode}`) },
+      }
+    },
+  }
+  const definition = customAgent({
+    id: 'lifecycle-agent',
+    toolBridge: 'context',
+    discoverModels: false,
+  })
+  const active = await backend.activate(definition, context)
+  const collect = async (text) => {
+    const chunks = []
+    const options = {
+      provider: active.routes[0].provider,
+      model: active.routes[0].models[0].id,
+      sessionId: 'dsh-lifecycle',
+      messages: [{
+        id: `user-${text}`,
+        role: 'user',
+        content: [{ type: 'text', text }],
+        source: { kind: 'user' },
+      }],
+    }
+    for await (const chunk of active.adapter.stream(options)) chunks.push(chunk)
+    return chunks
+  }
+  await collect('first')
+  await collect('second')
+  assert.equal(opened.length, 1)
+  assert.deepEqual(opened[0], {
+    sessionId: 'dsh-lifecycle',
+    mode: 'context',
+    url: 'http://127.0.0.1:1/mcp/context',
+  })
+  assert.equal(created.length, 1)
+  assert.equal(created[0].options.mcpServers[0].url, 'http://127.0.0.1:1/mcp/context')
+  assert.equal(prompts.length, 2)
+  assert.deepEqual(closed, [])
+
+  await active.releaseSession('dsh-lifecycle')
+  assert.deepEqual(closed, ['dsh-lifecycle:context'])
+  await collect('third')
+  assert.equal(opened.length, 2)
+  assert.equal(created.length, 2)
+  assert.equal(created[1].options.mcpServers[0].url, 'http://127.0.0.1:2/mcp/context')
+  await active.dispose()
+  assert.deepEqual(closed, ['dsh-lifecycle:context', 'dsh-lifecycle:context'])
+  assert.equal(runtimeDisposed, 1)
 })
 
 test('exposes an owner-only browser RPC channel', async () => {

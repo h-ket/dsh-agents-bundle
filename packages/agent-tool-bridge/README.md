@@ -1,10 +1,10 @@
 # dsh-agent-tool-bridge
 
-Generic per-session read-only HTTP MCP capability bridge for DeepSeek Harness (v0.1.6). It exposes only tools explicitly declared `readOnly: true`, through a loopback-only Streamable HTTP MCP endpoint with a random per-session token; the first adapter exposes DSH skills (`skills_list` / `skills_load`).
+Generic per-session read-only HTTP MCP capability bridge for DeepSeek Harness (v0.1.7). It exposes only tools explicitly declared `readOnly: true`, through a loopback-only Streamable HTTP MCP endpoint with a random per-session token; the first adapter exposes DSH skills (`skills_list` / `skills_load`).
 
-The bridge has no DSH dependency. `startToolBridgeServer` accepts read-only `ToolBridgeTool` definitions (name, description, JSON input schema, invoke); mutating or duplicate registrations are rejected. `startSkillsMcpServer` is the skills adapter over a small `SkillBridgeBackend` (`list` / `load`) and returns a `RuntimeMcpServer` HTTP declaration (`name: "dsh"`, tools `skills_list` and `skills_load`). It is intentionally stateless, supports repeated `initialize` requests on session resume, and tears down its HTTP listener on `close()`.
+The bridge has no DSH dependency. `startToolBridgeServer` accepts read-only `ToolBridgeTool` definitions (name, description, JSON input schema, invoke); mutating or duplicate registrations are rejected. `startSkillsMcpServer` is the skills adapter over a small `SkillBridgeBackend` (`list` / `load`) and returns a `RuntimeMcpServer` HTTP declaration (`name: "dsh"`, tools `skills_list` and `skills_load`); callers may register additional read-only `extraTools` on the same server (v0.1.7 catalog uses this for `goal_get`). It is intentionally stateless, supports repeated `initialize` requests on session resume, and tears down its HTTP listener on `close()`.
 
-Safety and protocol behavior in v0.1.6:
+Safety and protocol behavior in v0.1.7:
 
 - JSON-RPC shape checks (`jsonrpc: "2.0"`, method, id type), MCP session-header matching, initialize always returns the server-supported `2025-11-25`, unknown tools/bad arguments return `-32602`, unknown methods `-32601`.
 - Request body limit 1 MiB (413 precheck plus streaming cap); default 8 concurrent requests (429); per-call timeout (including tools that ignore their abort signal); tools/list annotations `readOnlyHint: true`.

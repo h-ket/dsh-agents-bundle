@@ -16,6 +16,9 @@ test('client bundle is syntactically valid and declares the client platform', ()
   assert.match(client, /settings\.section/)
   assert.doesNotMatch(client, /DEVECO_PREFIX/)
   assert.doesNotMatch(client, /DevEco/)
+  assert.match(client, /htmlFor: 'dsh-am-secret-env'/)
+  assert.match(client, /htmlFor: 'dsh-am-tool-bridge'/)
+  assert.match(client, /'aria-describedby': 'dsh-am-secret-env-hint'/)
 })
 
 test('all locale dictionaries expose the same message keys', () => {
@@ -47,6 +50,33 @@ test('preserves tool bridge settings in Agent form drafts', () => {
   const disabled = plugin.__test.draftFromAgent(baseAgent)
   assert.equal(disabled.toolBridge, 'off')
   assert.equal(plugin.__test.draftToPayload(disabled).toolBridge, undefined)
+  const context = plugin.__test.draftFromAgent({ ...baseAgent, toolBridge: 'context' })
+  assert.equal(context.toolBridge, 'context')
+  assert.equal(plugin.__test.draftToPayload(context).toolBridge, 'context')
+  const secret = plugin.__test.draftFromAgent({
+    ...baseAgent,
+    launch: { ...baseAgent.launch, secretEnv: { API_KEY: 'MY_CREDENTIAL_REF' } },
+  })
+  assert.equal(secret.secretEnvText, 'API_KEY=MY_CREDENTIAL_REF')
+  assert.equal(plugin.__test.draftToPayload(secret).launch.secretEnv.API_KEY, 'MY_CREDENTIAL_REF')
+  assert.throws(
+    () => plugin.__test.draftToPayload({ ...secret, secretEnvText: 'API_KEY=bad-ref' }),
+    /secret environment/,
+  )
+  assert.throws(
+    () => plugin.__test.draftToPayload({ ...secret, envText: 'API_KEY=plain', secretEnvText: 'API_KEY=REF' }),
+    /overlaps plain environment/,
+  )
+  assert.equal(plugin.__test.runtimeSettingsChanged(baseAgent, secret), true)
+  const contextAgent = { ...baseAgent, toolBridge: 'context' }
+  assert.equal(
+    plugin.__test.runtimeSettingsChanged(contextAgent, plugin.__test.draftFromAgent({ ...contextAgent, toolBridge: 'skills' })),
+    true,
+  )
+  assert.equal(
+    plugin.__test.runtimeSettingsChanged(contextAgent, plugin.__test.draftFromAgent({ ...contextAgent, toolBridge: 'off' })),
+    true,
+  )
 })
 
 test('client factory overlays the preset and model seats and its face delegates to client services', async () => {

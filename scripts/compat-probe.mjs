@@ -53,7 +53,9 @@ check(typeof acp.agent === 'function' && typeof acp.methods === 'object',
   'ACP SDK agent/methods exports are missing')
 
 let runtimeDsh
+let runtimeChecks = 'not-requested'
 if (process.env.DSH_INSTALL_DIR && existsSync(join(process.env.DSH_INSTALL_DIR, 'package.json'))) {
+  runtimeChecks = 'verified'
   runtimeDsh = packageJsonAt(join(process.env.DSH_INSTALL_DIR, 'package.json')).version
   check(runtimeDsh === expectedDsh, `installed DSH runtime is ${runtimeDsh}, expected ${expectedDsh}`)
   const base = dirname(process.env.DSH_INSTALL_DIR)
@@ -69,11 +71,30 @@ if (process.env.DSH_INSTALL_DIR && existsSync(join(process.env.DSH_INSTALL_DIR, 
     check(readFileSync(skill, 'utf8').includes('function isSkillName'),
       'installed dsh-skill no longer exposes isSkillName validation')
   }
+  const credentials = join(base, 'dsh-credentials', 'src', 'index.ts')
+  if (existsSync(credentials)) {
+    const source = readFileSync(credentials, 'utf8')
+    check(source.includes("super(ctx, 'credentials')") && source.includes('abstract resolve(ref: CredentialRef)'),
+      'installed dsh-credentials no longer matches the per-spawn credential resolution contract')
+  }
+  const goals = join(base, 'dsh-goal', 'src', 'index.ts')
+  if (existsSync(goals)) {
+    const source = readFileSync(goals, 'utf8')
+    check(source.includes("super(ctx, 'goals')") && /@Remote\('get'\)[\s\S]{0,120}get\(agent: Agent\)/.test(source),
+      'installed dsh-goal no longer exposes the read-only ctx.goals.get(agent) contract')
+  }
+} else if (process.env.DSH_INSTALL_DIR) {
+  runtimeChecks = 'skipped'
+  console.warn(
+    'DSH runtime source checks: SKIPPED (DSH_INSTALL_DIR is not readable by this Node runtime; '
+    + 'run with the DSH application bundled Electron-as-Node to verify installed source features)',
+  )
 }
 
 console.log('DSH compatibility probe: OK')
 console.log(JSON.stringify({
   expectedDsh,
   devPackages: versions,
+  runtimeChecks,
   installedDshRuntime: runtimeDsh ?? 'not detectable (set DSH_INSTALL_DIR to enforce runtime source checks)',
 }, null, 2))

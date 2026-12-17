@@ -18,6 +18,8 @@ It advertises a context window for DSH model-switch compaction and passes model 
 
 Optional durable bindings: pass `sessionBindings` (`load`/`save`/`remove`) and `sessionFingerprint` to persist DSH session → runtime session links. A new runtime instance loads a compatible binding and calls `runtime.resumeSession(sessionId, { cwd })` before prompting; new bindings are saved only when the runtime advertises the `resume` capability after connecting. Runtime mode/model/effort selection is applied after resume through the normal adapter path. A clearly dead or unsupported binding is removed and the current turn fails with `RUNTIME_RESUME_FAILED`; the next turn creates a new session. A transient failure keeps the binding for retry. Bindings whose runtimeId/cwd/fingerprint no longer match are discarded. Session persistence is best-effort: a missing store or store failures do not block normal prompting.
 
+When a resume attempt is not a clearly definitive failure and the runtime implements optional `listSessions({ cwd })`, the adapter reconciles the saved session id against the returned list. Only a successful list that omits the saved id marks the binding stale and clears it; a list that still contains it or a lookup failure preserves the binding for retry. Listing is never used to create, delete or fork sessions.
+
 Concurrency and release semantics: session initialization is reserved synchronously, so a second concurrent `stream()` for the same DSH session fails with `RUNTIME_SESSION_BUSY` instead of creating a second runtime session. `releaseSession()`/`dispose()` abort an in-flight initialization, wait for its cleanup, close any runtime session it opened and remove its binding. Driver error codes are normalized into the `RUNTIME_*` family and surfaced as `LlmError`.
 
 Known limits:
@@ -27,7 +29,7 @@ Known limits:
 - Image support only forwards DSH-retained images through the supplied resolver; offloaded images become text placeholders. Instruction ids are persisted in bindings as an array; malformed/excess ids are ignored by the binding store and pre-M1c bindings replay current context once.
 - Runtime tool/plan events are not projected as DSH tool calls.
 - MCP servers are only session-level transport configuration; this package does not implement MCP servers or tool execution itself. Tool calls performed by the external agent over MCP are not projected as DSH tool calls or cards.
-- General DSH tool/team/goal bridges are not implemented; the read-only skills MCP bridge is provided opt-in by `dsh-agent-catalog`/`dsh-agent-tool-bridge` in v0.1.6. Image-offloaded and text-only runtime fallbacks are placeholders rather than errors.
+- General DSH tool/team/write bridges and Goal mutations are not implemented; the read-only context bridge (skills, plus current-goal `goal_get` in `context` mode) is provided opt-in by `dsh-agent-catalog`/`dsh-agent-tool-bridge` in v0.1.7. Image-offloaded and text-only runtime fallbacks are placeholders rather than errors.
 - Auxiliary DSH model requests are rejected.
 - No cross-provider history handoff or DSH Teams tool bridge yet.
 - A provider route's current-model (`runtimeModelId: null`) selection combined with a newly requested reasoning effort still cannot apply the effort without an explicit model.

@@ -10,7 +10,17 @@ DSH 成为 Agent 宿主与编排层。用户选择某个 Agent 模式后，获�
 
 DevEco Code（`deveco acp`）是第一个案例，不是唯一案例。
 
-## v0.1.6 可信的通用底座
+## v0.1.7 单 Agent 能力收束
+
+v0.1.7 是内部开发检查点，也是单 Agent 功能收束点；v0.1.8 只做封版、体验清理与真实验收。
+
+- **只读上下文桥**：`toolBridge` 支持 `off` / `skills` / `context`。`context` 在 skills 工具之外通过 `ctx.goals.get(agent)` 暴露只读 `goal_get`（id/revision/objective/phase/activation/rounds/blockedReason/updatedAt），不提供 Goal 写入。`startDshReadOnlyBridge` 为通用入口，`startDshSkillsBridge` 保持兼容；UI 三档选项、draft/指纹/locale parity 全部接通。
+- **凭据环境引用**：`launch.secretEnv` 以目标变量名 → DSH 凭据引用名保存；AgentDefinition/AgentView/配置/指纹只含引用名，`AgentBackendContext.resolveSecretEnv` 通过 `ctx.credentials.resolve` 按次解析，错误 fail-closed 且不回显值或原始错误。`StdioAcpTransport.envProvider` 在每次连接/重连 spawn 时异步解析并覆盖基础 env；probe/activate 均接入。
+- **会话列表与恢复核对**：`AgentRuntime.listSessions` 可选；ACP 仅在 `sessionCapabilities.list` 为真时调用 `session/list` 并支持游标分页，否则 `CAPABILITY_UNSUPPORTED`。`runtime-llm` resume 非明确失败时若有 `listSessions`，仅在列表确认保存 session 缺失时清理绑定；仍存在/查询失败保留重试。
+- **可测生命周期**：`createAcpAgentBackend(runtimeFactory?)` 允许通过真实 `activate/probe` 路径注入 mock runtime；测试覆盖 tool bridge 懒启动、缓存、release 关闭、再开、dispose 全量关闭，及 `context` 模式传递。
+- **验证基线**：116 个测试；compat 探针增加 credentials/goals 契约特征；capability smoke 增加 `goal_get`。
+
+## v0.1.6 可信的通用底座（历史）
 
 v0.1.6 是内部开发检查点，不新增多 Agent 控制台或写工具；目标是把 v0.1.5 复审留下的语义和契约做对，并为 v0.2 的深度接入提供可验证基础：
 
@@ -87,7 +97,7 @@ v0.1.2 把“Agent 如何接入”抽成通用 catalog：Agent 定义是数据�
 - `dsh-runtime-acp`
   - 按协议适配，不绑定 DevEco；
   - 当前实现：stdio 和进程内两种 transport、ACP initialize、session/new、prompt、session/update 翻译、session/set_mode、session/cancel、session/request_permission 权限桥、configOptions 模型列表与思考档位（`thought_level`）及 session/set_config_option；
-- 已实现 `session/resume` 与 `session/load` 回退；尚未实现通用写入/执行工具桥、团队/子代理桥（v0.1.6 的只读 capability bridge / skills adapter 由 catalog/tool-bridge 提供，默认关闭）。
+- 已实现 `session/resume` 与 `session/load` 回退；尚未实现通用写入/执行工具桥、团队/子代理桥（v0.1.7 的只读 capability bridge 由 catalog/tool-bridge 提供，支持 skills 与 context 模式，默认关闭）。
 
 ### 3. Agent catalog 核心
 
@@ -105,13 +115,13 @@ v0.1.2 把“Agent 如何接入”抽成通用 catalog：Agent 定义是数据�
   - 对外提供 owner-only 的 `/dsh-agents` RPC（Host/Client `connection.rpc`）：
     - `list`：返回所有本地定义（含由包默认值种入的）AgentView（含 `metadata`、错误字段、`canResetToDefault`，无 source/enabled/status）；尚未种入的模板默认值仅作为无配置写入能力时的回退显示；
     - `probe`：临时 ACP 会话读取模式/模型，不写配置；对已有 Agent 的 Test connection 复用同一入口；
-    - `save`：校验 launch（含 env/shell）、必要时探测模式、写 `customAgents` 并激活；任何 Agent（包括种子默认值）都可直接编辑；
+    - `save`：校验 launch（含 env/secretEnv 引用/shell）、必要时探测模式、写 `customAgents` 并激活；任何 Agent（包括种子默认值）都可直接编辑；`secretEnv` 只存 DSH 凭据引用名，值在每次启动/重连时由 `ctx.credentials` 解析，缺失/未配置 fail-closed；
     - `remove`：移除任意 Agent；已种入默认值被删除后保留 `seededDefaults` 标记，不会因包仍安装而自动回来；
     - `restoreDefaults`：把缺失的模板默认定义重新写入 `customAgents`（不覆盖仍存在的本地定义），用于恢复被删除的包默认 Agent；
     - `resetDefault`：把指定的已修改包默认 Agent 原位写回当前注册的模板定义（保持 id），并更新 `canResetToDefault`；
   - 该 RPC 是低层 connection RPC，不是 DSH 构建期生成的 `ctx.remote` 命名空间；因此自行检查 `peer.principal.kind === 'owner'`；
   - 审批桥和 DSH session cwd 解析是 DSH 专属胶水，放在核心内，再以回调传给协议 backend；
-  - 当前限制：只支持 ACP；Settings 支持非敏感 env 和 shell 开关，但未提供密钥环境变量和图标编辑；只有运行相关字段变化或删除才会中断该 Agent 的现有会话；已删除的 DSH 会话可能留下绑定记录。
+  - 当前限制：只支持 ACP；Settings 支持非敏感 env、`secretEnv` 凭据引用和 shell 开关，图标编辑尚未支持；只有运行相关字段变化或删除才会中断该 Agent 的现有会话；`agents` 服务可用时加载绑定会惰性清理已删除的 DSH 会话记录，服务不可用时保守保留。
 
 ### 4. Agent 包层（开发期独立 bundle / 发布期子 bundle）
 
@@ -139,7 +149,7 @@ v0.1.2 把“Agent 如何接入”抽成通用 catalog：Agent 定义是数据�
   - 通过 `settings.section` 注册 Settings → Agents 页面（id `agents`，order 25）：统一列出所有本地定义（含包默认值种入的 Agent），不显示内置/外部分类，不提供启用开关，也不列出 DSH Native；所有 Agent 都支持添加、编辑、删除；
   - v0.1.2 在页面顶部提供“开始使用”引导：Host 加载状态、可用 Agent、连接测试状态、新建会话入口；Host 未加载时映射为完整重启提示；引导可通过 localStorage 收起/重新打开；
   - 所有 Agent 行都有行级 Test connection、Edit、Remove；存在已修改的包默认定义时额外显示 **Reset to default**；保存前区分元数据编辑与运行相关编辑，并提示后者可能中断会话；删除种子默认值不会自动重建；
-  - 编辑表单可编辑名称、描述、命令、参数、cwd、模式、**非敏感环境变量（每行 `NAME=value`）** 和 **系统 shell 模式（auto/on/off）**；env/shell 与命令/参数/cwd 一样会重置发现模式，Test connection 和保存共用同一份配置；密钥环境变量暂不支持，提示不要写入密钥；
+  - 编辑表单可编辑名称、描述、命令、参数、cwd、模式、**非敏感环境变量（每行 `NAME=value`）**、**密钥环境变量引用（每行 `NAME=REF`）**、**系统 shell 模式（auto/on/off）** 与 **DSH 只读工具桥三档（off/skills/context）**；env/secretEnv/shell 与命令/参数/cwd 一样会重置发现模式，Test connection 和保存共用同一份配置；密钥只保存引用名，值由 DSH `ctx.credentials` 持有；表单已用 label/aria-describedby 关联；
   - 初始化完成标准是用户在引导的“新建会话”入口打开新会话、选择外部 Agent 并收到第一条回复；
   - 插件卸载后原生控件恢复；
   - Settings 文案使用 `ctx.locale`（zh/en），product RPC 由 Host catalog 提供；UI 只展示和提交定义，不直接写 profile。
@@ -262,17 +272,17 @@ v0.1.2 选择第 3 条，并在其上增加通用 catalog、可逆 UI 覆盖和 
 - 插件只通过注册表/事件/Disposable 扩展 DSH；不修改 DSH 安装文件、内置预设或默认模型。
 - 插件卸载或禁用时必须移除自己注册的 runtime、provider 路由和监听，并关闭外部进程/会话。
 - 图片读取与用户全局指令转发只在每轮请求的内存中生效，不写入 DSH profile、`customAgents` 或 DevEco/OpenCode 配置；卸载后外部 Agent 配置与 DSH 原生能力保持原样。
-- v0.1.6 的只读 capability bridge（含 skills adapter）只绑定回环地址并使用每会话随机 token；session release、runtime rebuild、adapter dispose/插件卸载时关闭 HTTP server 与连接，不留监听端口；默认 8 并发与 1 MiB 请求体上限约束外部 Bearer 调用。
+- v0.1.7 的只读 capability bridge（skills 及 context 模式的 goal_get）只绑定回环地址并使用每会话随机 token；session release、runtime rebuild、adapter dispose/插件卸载时关闭 HTTP server 与连接，不留监听端口；默认 8 并发与 1 MiB 请求体上限约束外部 Bearer 调用。
 - 新功能必须可关闭或按 Agent 选择启用；不全局拦截 `llm/stream`，不覆盖自带 preset ID。
 - 测试用一个预先存在的 `native` provider 作哨兵：插件卸载后它必须仍在，且插件的路由必须全部消失。
 - 外部路由移除后，曾绑定这些路由的会话需要重新选择模型；这是 provider 生命周期，不影响 DSH 原生会话。
 
 ## 下一步顺序
 
-1. 在真实 DSH 中验收 v0.1.6：运行 `compat:probe`、`smoke:capabilities` 与 `verify`；开启 Agent 表单只读工具桥，验证 skills 可见性/加载、指令不重复、图片与断连恢复，并回归 GUI 与卸载可逆性。
-2. 按 [v0.2 原生接入 ADR](design/v0.2-native-integration.md) 完成时间盒预研：最小验证 DSH rc.3 原生输入/投影/审批/展示钩子、DevEco `session/list`/`fork` 语义、官方 subagent/agent-team 与外部 provider 的衔接，并按 Go/No-Go 决定是否脱离当前 provider seam。
-3. 在只读 capability bridge 上按需增加只读任务/目标 adapter；任何写入/执行工具必须先解决宿主侧逐调用审批、持久审计（M9）、递归/并发约束与原生工具卡投影，不能因已有框架直接开放。
-4. 清理剩余低项：V29 手工迭代器生命周期边界、a11y/i18n、完整 CI；用 `ctx.credentials` 承载密钥环境变量、补充非 ACP backend 与图标编辑。
+1. **v0.1.8 单 Agent 封版**：不再加新能力；完成 a11y/i18n、菜单焦点、错误/提示文案、V29 人工迭代器边界、完整 CI、真实 GUI/权限/多模型/卸载回滚与卸载清理回归、文档/验收冻结、staged release。
+2. 验收 `context` 桥与 `secretEnv`：真实 DSH 里配置凭据引用并（重新）启动 Agent，确认 AgentView/profile 无密钥值、缺失引用 fail-closed、轮换后下一次连接生效；启用 `context` 确认 `dsh_goal_get` 只读返回当前 Goal，`skills` 行为不变。
+3. 真实 DevEco `session/list` 实例级探测：在隔离数据目录确认分页/响应形状与无副作用；当前自动化覆盖 SDK 协议形状/fake ACP 分页与 runtime-llm 核对逻辑，真实 CLI 仅确认 initialize 声明。
+4. **v0.2**：按 [v0.2 原生接入 ADR](design/v0.2-native-integration.md) 时间盒预研原生输入/投影/审批/渲染、fork/交接与官方 subagent/agent-team；任何写/执行工具仍需宿主侧逐调用审批、持久审计（M9）与工具卡投影，不能借只读桥直接开放。
 5. 第二个 Agent 包、HarmonyOS 能力包、历史交接与正式发布分发留待 v0.2.x 及后续版本；v0.1.x 只作为内部检查点。
 
 ## 生态参照与架构取舍（2026-12-17）

@@ -11,6 +11,7 @@ import type {
   AgentDefinition,
   AgentDiscoveredMode,
   AgentDraft,
+  AgentLaunchDefinition,
   AgentModeDefinition,
   AgentModeView,
   AgentProbeResult,
@@ -28,7 +29,7 @@ import {
   resolveDshImage,
   resolveDshPermission,
 } from './dsh-context.js'
-import { startDshSkillsBridge } from './skill-bridge.js'
+import { startDshReadOnlyBridge } from './skill-bridge.js'
 import { AgentSessionBindingStore } from './session-bindings.js'
 
 /** Base-class name for validation and RPC failures. */
@@ -114,12 +115,60 @@ function asStringArray(value: unknown, label: string): string[] {
   return [...value]
 }
 
+const ENVIRONMENT_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+/**
+ * Environment names are compared case-insensitively on every platform so a
+ * profile remains safe when moved to Windows (where PATH and Path collide).
+ */
+function environmentNameKey(name: string): string {
+  return name.toLowerCase()
+}
+
 function asEnvironment(value: unknown): Record<string, string> | undefined {
   if (value === undefined) return undefined
   if (!isRecord(value) || Object.values(value).some((entry) => typeof entry !== 'string')) {
     throw new AgentCatalogError('invalid-agent', 'launch.env must be an object of string values')
   }
+  const seen = new Set<string>()
+  for (const name of Object.keys(value)) {
+    if (!ENVIRONMENT_NAME_PATTERN.test(name)) {
+      throw new AgentCatalogError('invalid-agent', `launch.env name "${name}" is not a valid environment variable name`)
+    }
+    const key = environmentNameKey(name)
+    if (seen.has(key)) {
+      throw new AgentCatalogError('invalid-agent', `launch.env contains duplicate names that differ only by case: "${name}"`)
+    }
+    seen.add(key)
+  }
   return { ...value } as Record<string, string>
+}
+
+function asSecretEnvironment(value: unknown): Record<string, string> | undefined {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) {
+    throw new AgentCatalogError('invalid-agent', 'launch.secretEnv must be an object of credential references')
+  }
+  const result: Record<string, string> = {}
+  const seen = new Set<string>()
+  for (const [name, reference] of Object.entries(value)) {
+    if (!ENVIRONMENT_NAME_PATTERN.test(name)) {
+      throw new AgentCatalogError('invalid-agent', `launch.secretEnv name "${name}" is not a valid environment variable name`)
+    }
+    if (typeof reference !== 'string' || !ENVIRONMENT_NAME_PATTERN.test(reference)) {
+      throw new AgentCatalogError(
+        'invalid-agent',
+        `launch.secretEnv["${name}"] must name a DSH credential reference (an environment-style identifier)`,
+      )
+    }
+    const key = environmentNameKey(name)
+    if (seen.has(key)) {
+      throw new AgentCatalogError('invalid-agent', `launch.secretEnv contains duplicate names that differ only by case: "${name}"`)
+    }
+    seen.add(key)
+    result[name] = reference
+  }
+  return result
 }
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -245,13 +294,27 @@ function normalizeAgent(
   }
   const protocol = asString(value.protocol, 'agent.protocol')
   const launchValue = asRecord(value.launch, 'agent.launch')
+  const environment = asEnvironment(launchValue.env)
+  const secretEnvironment = asSecretEnvironment(launchValue.secretEnv)
+  if (environment !== undefined && secretEnvironment !== undefined) {
+    const plainKeys = new Set(Object.keys(environment).map(environmentNameKey))
+    for (const name of Object.keys(secretEnvironment)) {
+      if (plainKeys.has(environmentNameKey(name))) {
+        throw new AgentCatalogError(
+          'invalid-agent',
+          `launch.secretEnv["${name}"] must not override the same variable in launch.env (names are compared case-insensitively)`,
+        )
+      }
+    }
+  }
   const launch = {
     command: asString(launchValue.command, 'agent.launch.command'),
     args: asStringArray(launchValue.args, 'agent.launch.args'),
     ...(asOptionalString(launchValue.cwd, 'agent.launch.cwd') === undefined
       ? {}
       : { cwd: asOptionalString(launchValue.cwd, 'agent.launch.cwd') }),
-    ...(asEnvironment(launchValue.env) === undefined ? {} : { env: asEnvironment(launchValue.env) }),
+    ...(environment === undefined ? {} : { env: environment }),
+    ...(secretEnvironment === undefined ? {} : { secretEnv: secretEnvironment }),
     ...(typeof launchValue.shell === 'boolean' ? { shell: launchValue.shell } : {}),
   }
   const modes = normalizeModes(id, value.modes, previous?.modes ?? [])
@@ -280,10 +343,13 @@ function normalizeAgent(
     throw new AgentCatalogError('invalid-agent', 'agent.discoverModels must be a boolean')
   }
   const rawToolBridge = value.toolBridge
-  if (rawToolBridge !== undefined && rawToolBridge !== 'off' && rawToolBridge !== 'skills') {
-    throw new AgentCatalogError('invalid-agent', 'agent.toolBridge must be "off" or "skills"')
+  if (rawToolBridge !== undefined && rawToolBridge !== 'off'
+    && rawToolBridge !== 'skills' && rawToolBridge !== 'context') {
+    throw new AgentCatalogError('invalid-agent', 'agent.toolBridge must be "off", "skills", or "context"')
   }
-  const toolBridge = rawToolBridge === 'skills' ? 'skills' : undefined
+  const toolBridge = rawToolBridge === 'skills' || rawToolBridge === 'context'
+    ? rawToolBridge
+    : undefined
   return {
     id,
     name: asString(value.name, 'agent.name'),
@@ -308,11 +374,30 @@ function normalizeAgent(
  * Display-name, description, and default-mode changes update the live view
  * without unloading the Agent and closing its ACP sessions.
  */
-function activationFingerprintOf(definition: AgentDefinition): string {
+function canonicalEnvironment(
+  environment: Readonly<Record<string, string>> | undefined,
+): Record<string, string> | undefined {
+  if (environment === undefined) return undefined
+  const sorted: Record<string, string> = {}
+  for (const name of Object.keys(environment).sort()) sorted[name] = environment[name] as string
+  return sorted
+}
+
+function canonicalLaunch(
+  launch: AgentLaunchDefinition,
+): Record<string, unknown> {
+  return {
+    ...launch,
+    ...(launch.env === undefined ? {} : { env: canonicalEnvironment(launch.env) }),
+    ...(launch.secretEnv === undefined ? {} : { secretEnv: canonicalEnvironment(launch.secretEnv) }),
+  }
+}
+
+export function activationFingerprintOf(definition: AgentDefinition): string {
   return JSON.stringify({
     id: definition.id,
     protocol: definition.protocol,
-    launch: definition.launch,
+    launch: canonicalLaunch(definition.launch),
     modes: definition.modes,
     capabilities: definition.capabilities,
     version: definition.version,
@@ -334,6 +419,9 @@ function configOf(definition: AgentDefinition): Record<string, unknown> {
       args: [...definition.launch.args],
       ...(definition.launch.cwd === undefined ? {} : { cwd: definition.launch.cwd }),
       ...(definition.launch.env === undefined ? {} : { env: { ...definition.launch.env } }),
+      ...(definition.launch.secretEnv === undefined
+        ? {}
+        : { secretEnv: { ...definition.launch.secretEnv } }),
       ...(definition.launch.shell === undefined ? {} : { shell: definition.launch.shell }),
     },
     modes: definition.modes.map((mode) => ({
@@ -560,8 +648,56 @@ export class AgentCatalogService extends Service {
       ...(imageResolverAvailable
         ? { resolveImage: (attachment, signal) => resolveDshImage(this.ownerContext, attachment, signal) }
         : {}),
-      openToolBridge: (dshSessionId) => startDshSkillsBridge(this.ownerContext, dshSessionId),
+      openToolBridge: (dshSessionId, mode = 'skills') => startDshReadOnlyBridge(
+        this.ownerContext,
+        dshSessionId,
+        { includeGoal: mode === 'context' },
+      ),
+      resolveSecretEnv: (secretEnv, signal) => this.resolveSecretEnv(secretEnv, signal),
     }
+  }
+
+  /**
+   * Resolve DSH credential references for one launch. Values never enter
+   * AgentDefinition, AgentView, logs or error text; failures are fail-closed.
+   */
+  private async resolveSecretEnv(
+    secretEnv: Readonly<Record<string, string>>,
+    signal?: AbortSignal,
+  ): Promise<Readonly<Record<string, string>>> {
+    const entries = Object.entries(secretEnv)
+    if (entries.length === 0) return {}
+    let credentials: {
+      resolve?(reference: string): Promise<{ readonly value?: unknown } | undefined>
+    } | undefined
+    try {
+      credentials = (this.ownerContext as unknown as {
+        get(name: string, required?: boolean): unknown
+      }).get('credentials') as typeof credentials
+    } catch {
+      credentials = undefined
+    }
+    if (credentials === undefined || typeof credentials.resolve !== 'function') {
+      throw new Error('DSH credentials service is unavailable; cannot resolve secret environment references')
+    }
+    const resolved: Record<string, string> = {}
+    for (const [name, reference] of entries) {
+      if (signal?.aborted) throw new Error('credential resolution was cancelled')
+      if (!ENVIRONMENT_NAME_PATTERN.test(name) || !ENVIRONMENT_NAME_PATTERN.test(reference)) {
+        throw new Error(`secret environment reference for ${name} is invalid`)
+      }
+      let value: unknown
+      try {
+        value = (await credentials.resolve(reference))?.value
+      } catch {
+        throw new Error(`could not resolve the DSH credential reference for ${name}`)
+      }
+      if (typeof value !== 'string' || value.length === 0) {
+        throw new Error(`the DSH credential reference for ${name} is not configured`)
+      }
+      resolved[name] = value
+    }
+    return resolved
   }
 
   private scheduleReconcile(): Promise<void> {
@@ -828,7 +964,7 @@ export class AgentCatalogService extends Service {
       signal.addEventListener('abort', onAbortSignal, { once: true })
       let attempt: Promise<AgentBackendProbeResult>
       try {
-        attempt = Promise.resolve(backend.probe(definition, controller.signal))
+        attempt = Promise.resolve(backend.probe(definition, controller.signal, this.backendContext()))
       } catch (error) {
         finish({ error })
         return

@@ -1,5 +1,50 @@
 # Changelog
 
+## [0.1.7] - 2026-12-17
+
+内部开发检查点（非正式发布）。主题是“**单 Agent 能力收束**”：在 v0.1.6 可信底座上补上只读上下文桥、凭据环境引用和会话核对，随后 v0.1.8 只做封版、体验清理与真实验收。
+
+### 新增
+
+- **只读上下文桥（`toolBridge: 'context'`）**：
+  - `dsh-agent-tool-bridge` 支持 `extraTools` 注册；`dsh-agent-catalog` 新增 `startDshReadOnlyBridge`，在 skills 工具之外通过 `ctx.goals.get(agent)` 提供 `goal_get`（模型侧 `dsh_goal_get`），返回当前 Goal 的 id、revision、objective、phase、activation、round 计数、阻塞原因和更新时间；无 goal 返回可读空状态；不提供任何写入/修改工具。
+  - `AgentToolBridgeMode` 扩展为 `'off' | 'skills' | 'context'`，默认仍为 `off`，`'skills'` 保持兼容；catalog 保存/校验/视图/指纹、`AgentBackendContext.openToolBridge` 传递模式、`acp-backend` 调用与 UI 表单三档选项全部接通；locale EN/ZH keys parity 与 draft 往返测试补齐。
+- **DSH 凭据环境引用（`launch.secretEnv`）**：
+  - `AgentLaunchDefinition.secretEnv?: Record<targetEnvName, credentialReferenceName>`；只保存引用名，不保存密钥值；校验环境变量/凭据引用标识符，禁止与 `launch.env` 同名；纳入 launch fingerprint（仅引用名）。
+  - `AgentBackendContext.resolveSecretEnv` 由 catalog 通过 DSH `ctx.credentials.resolve(ref)` 实现；缺少 credentials 服务、值未配置、解析失败或取消均 fail-closed，错误信息只含目标变量名，不含密钥或原始错误详情。
+  - `StdioAcpTransport` 新增 `envProvider` 并在每次 spawn（包括关闭后重连）异步解析环境，使轮换后的凭据在下一次连接生效；`acp-backend` 的 probe/activate 均传入解析器；`createAcpAgentBackend(runtimeFactory?)` 可注入 mock runtime 测试真实 activate/probe 路径。
+  - Agent 表单新增“密钥环境变量引用 / Secret environment references”文本框（`NAME=REF`），只提交引用；明文 env 提示更新为不得放密钥；draft 校验与测试覆盖无效引用及重名冲突。
+- **ACP `session/list` 与恢复核对**：
+  - `AgentRuntime` 新增可选 `listSessions({cwd?})` 与 `RuntimeSessionSummary`；`AcpAgentRuntime.listSessions` 仅在 Agent 声明 `sessionCapabilities.list` 时调用 `session/list`，支持游标分页（有限页/游标防循环），未声明时返回 `CAPABILITY_UNSUPPORTED`；返回 id/cwd/title/updatedAt，不修改外部状态。
+  - `runtime-llm` 在 resume 非明确失败且 runtime 支持 `listSessions` 时调用它核对保存的 session：确认缺失才清理绑定并给出 cleared 信息，仍存在或列表失败则保留绑定重试；不重发/不重建。
+  - Fake ACP agent 能力矩阵与 runtime 测试覆盖 `list` 分页、未声明拒绝；runtime-llm 测试覆盖缺失清理、仍存在/列表失败保留。
+- **ACP backend 生命周期测试**：经可注入 runtime 的真实 `activate` 路径验证 tool bridge 懒启动、同会话缓存复用、`releaseSession` 关闭、下一轮重新打开、`dispose` 全量关闭，以及 `context` 模式传递。
+
+### 五审/六审修正（v0.1.7 提交前）
+
+- **W1**：`StdioAcpTransport` 增加 operation 代次、pending env abort 控制器；`close()` 自增代次并中止 envProvider signal，`connect` 在 `await envProvider(signal)` 后复查代次/信号，关闭后不再 spawn；`AcpAgentRuntime.dispose()` 共享 disposePromise、等待在途 connecting（有时限防挂死）、清理竞态中迟到的 connection 并再次关闭 transport；connect/initialize 后均复查 disposed；`envProvider` 与 `resolveSecretEnv` 正式接入取消信号。新增 transport close-race 与 runtime dispose-race 负路径测试。
+- **W2**：`AcpAgentRuntime.listSessions` 严格校验响应对象、sessions 数组、每条 session 字段与 `nextCursor` 类型；重复游标/空游标/畸形响应/触顶 100 页均抛 `PROTOCOL_ERROR`，不再把截断或畸形结果当空列表；跨页重复 sessionId 去重并保留首次出现顺序。`runtime-llm` 对任何列表错误保留绑定（非 definitive），只有完整成功列表确认缺失才清理。新增畸形响应、坏游标、重复游标、100 页、跨页重复 id 测试。
+- **W3**：`initializeSession` 的 resume 等待、恢复后检查、list 返回后/抛错时取消全部统一为 `RUNTIME_SESSION_RELEASED`；新增 resume/list 两阶段取消测试。
+- **S1/W14/W16**：`asEnvironment`/`asSecretEnvironment` 统一标识符校验；跨平台按 casefold 检查 env/secretEnv 内部及互相重名（Windows `PATH`/`Path` 不再绕过）；`activationFingerprintOf` 对 env/secretEnv 键排序 canonical 化；新增非法 env 名、大小写冲突、内部重复、指纹键序测试；文档明确 `secretEnv` 按设计覆盖 process.env（含 PATH/HOME/NODE_OPTIONS 等保留名须谨慎）。
+- **W4/W5/W15**：更正 acceptance/architecture/runtime-llm README 的 Goal/secretEnv/toolBridge 当前态矛盾；secretEnv/env/shell/toolBridge 新表单控件改用显式 label（htmlFor）+ aria-describedby，placeholder 本地化，EN env 提示指向 secretEnv，行级测试错误映射到本地化提示；桥默认 `serverInfo.version` 与 README 更新到 v0.1.7。
+- **W11/W17/W19**：`goal_get` 输出增加 16k 字符 surrogate-safe 截断（`maxGoalChars` 可配）与长 objective/blockedReason 测试；secretEnv 测试补充空串/非字符串/解析抛错（不泄露原始消息）；compat 探针在无法读取安装运行时源码时输出 WARN 与 `runtimeChecks: "skipped"`，不再仅以 OK 总括误导。
+- **W10**：`resolveSecretEnv` 改为默认 strict `ctx.get('credentials')` 并捕获缺失为可读 fail-closed 错误；W6/W8/S2/S3/W7/W9/W12/W18 其余低项按审查建议留 v0.1.8 只修不加（其中 W18 占位符/提示已随本次修改）。
+- **测试基线**：由 110 增至 **116**（runtime-acp 18→22、runtime-llm 31→32、agent-catalog 26→27；agent-mode 11 含新增静态/交互断言）。
+
+### 依赖与门禁
+
+- 版本统一升至 `0.1.7`；`compat-probe` 在运行时可读时增加 `dsh-credentials`（`super(ctx,'credentials')`、`resolve(ref: CredentialRef)`）与 `dsh-goal`（`super(ctx,'goals')`、`ctx.goals.get(agent)`）契约特征检查。
+- `smoke:capabilities` 更新为在真实 ACP SDK/真桥上验证 `skills_list`/`skills_load`/`goal_get`、图片输入与断连重连/resume。
+- 自动化测试由 **101 增至 116**（初始 v0.1.7 为 110：runtime-acp 16→18、runtime-llm 29→31、agent-catalog 21→26；五审/六审修正再 +6：runtime-acp 18→22、runtime-llm 31→32、agent-catalog 26→27；agent-mode 11 含新增断言）。
+
+### 边界与仍开放
+
+- 仍只读：不实现 Goal 修改、通用 DSH 写/执行工具、subagent/team 桥、原生工具卡/计划投影、真实 fork/handoff/侧聊或运行中注入；
+- skills/Goal 内容进入外部 Agent 模型上下文（含云端模型），仅显式启用只读桥时发生；Goal 仅 `context` 模式提供；
+- `secretEnv` 依赖 DSH credentials 服务与对应凭据已配置；模型/CLI 自行读取其他凭据不在本机制范围；
+- 真实 DevEco `session/list` 实例级探测未在本轮自动化中执行（协议形状用真实 ACP SDK fake agent 测试；真实 DevEco 初始化声明已记录）；真实 GUI/多模型/权限回归留 v0.1.8；
+- 既有低项：V29 手工迭代器清理、a11y/i18n、完整 CI、MCP 完整协议等仍开放。
+
 ## [0.1.6] - 2026-12-17
 
 内部开发检查点（非正式发布）。主题是“**可信的通用底座**”：先把 v0.1.5 复审遗留的可靠性缺陷与契约做对，把只读 skills 桥泛化为通用只读 capability bridge，建立兼容/冒烟门禁，并产出 v0.2 原生深度接入预研 ADR；不新增多 Agent 蜂巢、控制台或写操作。
