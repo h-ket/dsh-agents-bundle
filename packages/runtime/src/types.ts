@@ -94,8 +94,26 @@ export interface RuntimeSession {
   readonly reasoningEffort?: string
 }
 
-export interface RuntimePromptInput {
+export interface RuntimePromptTextPart {
+  readonly type: 'text'
   readonly text: string
+}
+
+export interface RuntimePromptImagePart {
+  readonly type: 'image'
+  /** Canonical base64 image bytes. */
+  readonly data: string
+  readonly mediaType: string
+  readonly name?: string
+}
+
+export type RuntimePromptPart = RuntimePromptTextPart | RuntimePromptImagePart
+
+export interface RuntimePromptInput {
+  /** Plain-text representation; runtimes that accept parts may use `parts` instead. */
+  readonly text: string
+  /** Ordered multimodal prompt content; omitted for legacy text-only prompts. */
+  readonly parts?: readonly RuntimePromptPart[]
 }
 
 export interface RuntimePromptOptions {

@@ -3,7 +3,11 @@ import assert from 'node:assert/strict'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { LlmAdapter, LlmRuntime } from '@deepseek-ai/dsh-llm'
 import AgentRuntimeRegistry from 'dsh-agent-runtime'
-import AgentCatalog from '../dist/index.js'
+import AgentCatalog, {
+  canResolveDshImage,
+  resolveDshImage,
+  resolveDshPermission,
+} from '../dist/index.js'
 
 class FakeAgents extends Service {
   constructor(ctx) {
@@ -126,6 +130,119 @@ test('activates configured custom agents as runtimes and provider routes', async
   } finally {
     await env.dispose()
   }
+})
+
+test('reads retained DSH image attachments as base64 prompt data', async () => {
+  const attachment = { attachmentId: 'sha256:img', mediaType: 'image/jpeg' }
+  const calls = []
+  const controller = new AbortController()
+  const ctx = {
+    get(name, required) {
+      assert.equal(name, 'attachments')
+      assert.equal(required, false)
+      return {
+        async readImage(ref, signal) {
+          calls.push({ ref, signal })
+          return { data: Buffer.from('hello'), ref: { mediaType: 'image/png' } }
+        },
+      }
+    },
+  }
+  const resolved = await resolveDshImage(ctx, attachment, controller.signal)
+  assert.equal(resolved.data, 'aGVsbG8=')
+  assert.equal(resolved.mediaType, 'image/png')
+  assert.deepEqual(calls, [{ ref: attachment, signal: controller.signal }])
+})
+
+test('reports a missing DSH attachments service clearly', async () => {
+  await assert.rejects(
+    () => resolveDshImage({ get: () => undefined }, { attachmentId: 'sha256:img', mediaType: 'image/png' }),
+    /attachments service is unavailable/,
+  )
+})
+
+test('only advertises image resolution when the attachments service can read images', () => {
+  assert.equal(canResolveDshImage({ get: () => ({ readImage() {} }) }), true)
+  assert.equal(canResolveDshImage({ get: () => ({}) }), false)
+  assert.equal(canResolveDshImage({ get: () => undefined }), false)
+})
+
+test('maps DSH allowed-once only to an offered allow_once option without callId', async () => {
+  const requests = []
+  const ctx = {
+    agents: { get: () => ({}) },
+    get(name) {
+      assert.equal(name, 'approval')
+      return {
+        async request(request) {
+          requests.push(request)
+          return 'allowed-once'
+        },
+      }
+    },
+  }
+  const options = [
+    { id: 'once', name: 'Allow once', kind: 'allow_once' },
+    { id: 'always', name: 'Allow always', kind: 'allow_always' },
+    { id: 'deny', name: 'Deny', kind: 'reject_once' },
+  ]
+  const withName = await resolveDshPermission(ctx, {
+    type: 'permission/request',
+    sessionId: 's',
+    requestId: 'r',
+    options,
+    toolCall: { toolCallId: 'acp-tool-1', title: 'Write a file', name: 'write_file' },
+  }, { dshSessionId: 'dsh-1' })
+  assert.equal(withName, 'once')
+  assert.equal(requests[0].toolName, 'write_file')
+  assert.equal(requests[0].reason, 'Write a file')
+  assert.equal('callId' in requests[0], false)
+
+  const titleOnly = await resolveDshPermission(ctx, {
+    type: 'permission/request',
+    sessionId: 's',
+    requestId: 'r2',
+    options,
+    toolCall: { toolCallId: 'acp-tool-2', title: 'Only a title' },
+  }, { dshSessionId: 'dsh-1' })
+  assert.equal(titleOnly, 'once')
+  assert.equal(requests[1].toolName, 'Only a title')
+  assert.equal('reason' in requests[1], false)
+  assert.equal('callId' in requests[1], false)
+})
+
+test('never upgrades a DSH allowed-once decision to ACP allow_always', async () => {
+  const ctx = {
+    agents: { get: () => ({}) },
+    get: () => ({ request: async () => 'allowed-once' }),
+  }
+  const option = await resolveDshPermission(ctx, {
+    type: 'permission/request',
+    sessionId: 's',
+    requestId: 'r',
+    options: [
+      { id: 'always', name: 'Allow always', kind: 'allow_always' },
+      { id: 'deny', name: 'Deny', kind: 'reject_once' },
+    ],
+  }, { dshSessionId: 'dsh-1' })
+  assert.equal(option, 'deny')
+})
+
+test('fails closed when approval is unavailable and no reject option is offered', async () => {
+  const ctx = {
+    agents: { get: () => ({}) },
+    get: () => undefined,
+  }
+  const option = await resolveDshPermission(ctx, {
+    type: 'permission/request',
+    sessionId: 's',
+    requestId: 'r',
+    options: [
+      { id: 'always', name: 'Allow always', kind: 'allow_always' },
+      { id: 'once', name: 'Allow once', kind: 'allow_once' },
+    ],
+  }, { dshSessionId: 'dsh-1' })
+  assert.equal(option, undefined)
 })
 
 test('exposes an owner-only browser RPC channel', async () => {

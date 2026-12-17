@@ -5,7 +5,7 @@ import { AcpAgentRuntime, InProcessAcpTransport } from '../dist/index.js'
 
 const cwd = process.cwd()
 
-function createFakeAgent({ resume = true, load = true } = {}) {
+function createFakeAgent({ resume = true, load = true, image = true } = {}) {
   const state = {
     mode: 'build',
     model: 'model-a',
@@ -13,6 +13,7 @@ function createFakeAgent({ resume = true, load = true } = {}) {
     cancelled: false,
     permissionOutcome: undefined,
     releaseWait: undefined,
+    lastPrompt: undefined,
   }
   const configOptions = [
     {
@@ -65,6 +66,7 @@ function createFakeAgent({ resume = true, load = true } = {}) {
       protocolVersion: 1,
       agentCapabilities: {
         loadSession: load,
+        promptCapabilities: { image },
         ...(resume ? { sessionCapabilities: { resume: {} } } : {}),
       },
       agentInfo: { name: 'Fake ACP Agent', version: '0.1.0' },
@@ -114,6 +116,7 @@ function createFakeAgent({ resume = true, load = true } = {}) {
     })
     .onRequest(methods.agent.session.prompt, async (context) => {
       const { sessionId, prompt } = context.params
+      state.lastPrompt = prompt
       const text = prompt
         .filter((block) => block.type === 'text')
         .map((block) => block.text)
@@ -282,6 +285,10 @@ test('bridges ACP permission requests through respondPermission', async () => {
     events.push(event)
     if (event.type === 'permission/request') {
       assert.equal(event.options[0]?.id, 'allow')
+      await assert.rejects(
+        () => runtime.respondPermission(session.id, event.requestId, 'not-offered'),
+        (error) => error.code === 'INVALID_ARGUMENT',
+      )
       await runtime.respondPermission(session.id, event.requestId, 'allow')
     }
   }
@@ -403,5 +410,57 @@ test('rejects resume when the ACP agent supports neither resume nor load', async
     runtime.resumeSession('fake-session-1', { cwd }),
     (error) => error instanceof Error && error.code === 'CAPABILITY_UNSUPPORTED',
   )
+  await runtime.dispose()
+})
+
+test('forwards image prompt parts to image-capable ACP agents', async () => {
+  const fake = createFakeAgent({ image: true })
+  const runtime = new AcpAgentRuntime({
+    id: 'fake-acp-image',
+    displayName: 'Fake ACP Image',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  const session = await runtime.createSession({ cwd })
+  const events = []
+  for await (const event of runtime.prompt(session.id, {
+    text: 'look [image] now',
+    parts: [
+      { type: 'text', text: 'look ' },
+      { type: 'image', data: 'aGVsbG8=', mediaType: 'image/png', name: 'cat.png' },
+      { type: 'text', text: ' now' },
+    ],
+  })) {
+    events.push(event)
+  }
+  assert.deepEqual(fake.state.lastPrompt, [
+    { type: 'text', text: 'look ' },
+    { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' },
+    { type: 'text', text: ' now' },
+  ])
+  assert.equal(events.at(-1)?.type, 'turn/end')
+  await runtime.dispose()
+})
+
+test('replaces image parts with a readable placeholder for text-only ACP agents', async () => {
+  const fake = createFakeAgent({ image: false })
+  const runtime = new AcpAgentRuntime({
+    id: 'fake-acp-text-only',
+    displayName: 'Fake ACP Text Only',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  const session = await runtime.createSession({ cwd })
+  for await (const _event of runtime.prompt(session.id, {
+    text: 'look [image]',
+    parts: [
+      { type: 'text', text: 'look ' },
+      { type: 'image', data: 'aGVsbG8=', mediaType: 'image/png', name: 'cat.png' },
+      { type: 'text', text: ' here' },
+    ],
+  })) {
+    // drain the turn
+  }
+  assert.equal(fake.state.lastPrompt.length, 1)
+  assert.equal(fake.state.lastPrompt[0].type, 'text')
+  assert.match(fake.state.lastPrompt[0].text, /look \[Image "cat.png" omitted: the connected ACP agent does not accept image input\.\] here/)
   await runtime.dispose()
 })

@@ -18,6 +18,20 @@ test('client bundle is syntactically valid and declares the client platform', ()
   assert.doesNotMatch(client, /DevEco/)
 })
 
+test('all locale dictionaries expose the same message keys', () => {
+  const plugin = loadPlugin()
+  const dictionaries = plugin.__test.localeDictionaries
+  const baseline = Object.keys(dictionaries.en).sort()
+  assert.ok(baseline.length > 0)
+  for (const [locale, dictionary] of Object.entries(dictionaries)) {
+    assert.deepEqual(
+      Object.keys(dictionary).sort(),
+      baseline,
+      `${locale} locale keys differ from en`,
+    )
+  }
+})
+
 test('client factory overlays the preset and model seats and its face delegates to client services', async () => {
   let definition
   const sandbox = {

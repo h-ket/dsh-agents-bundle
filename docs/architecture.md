@@ -10,14 +10,16 @@ DSH 成为 Agent 宿主与编排层。用户选择某个 Agent 模式后，获�
 
 DevEco Code（`deveco acp`）是第一个案例，不是唯一案例。
 
-## v0.1.2 定位
+## v0.1.4 能力融合
 
-v0.1.2 把“Agent 如何接入”抽成通用 catalog：Agent 定义是数据，协议由 backend 实现，DSH provider 路由由核心生成。DevEco Code 是第一个按独立 bundle 开发的专用 Agent；发布时由 staging 把开发 bundle 组合为一个顶层 bundle，并保留显式的 `core` / `agent-deveco` 子 bundle 分界。Agent 管理没有内置/外部分类，也没有启用/禁用状态；v0.1.2 补齐初始化引导、全量 Agent 测试连接、包默认定义种入和元数据编辑生命周期。
+v0.1.4 是内部开发检查点，不是正式发布。它继续 v0.1.x 的单 Agent（DevEco Code）策略，在不污染核心 bundle 的前提下把两种实质能力接入外部 Agent：
 
-- 核心契约、ACP 适配、Agent catalog 和 LLM 桥接不引用 DevEco；
-- `dsh-agent-deveco` 只贡献 DevEco 名称、命令、模式与 provider id 数据；开发期经独立 bundle 加载，发布期成为 `agent-deveco` 子 bundle；
-- `dsh-agent-mode` 是通用客户端 UI，从 Host catalog 读取 Agent/Mode，并新增 Settings Agents 管理页；
-- Agent 目前通过 ACP backend 接入，定义保存在 profile 的 `customAgents` 配置中；Agent 包提供的默认定义只种入一次，之后和手动添加的 Agent 在同一个列表中同权管理。
+- **图片输入**：`RuntimePromptInput.parts` 增加文本/图片 part；`runtime-llm` 从最新直接用户消息提取保留图片，通过可选的 `resolveImage` 回调读取（catalog 使用 `ctx.attachments.readImage`），probe 表明图片输入会使 DSH 声明 image 模态；`AcpAgentRuntime` 按 ACP `promptCapabilities.image` 发送 `image` content block，不支持时回退为文本占位。DSH 文件附件仍由 DSH 的 `projectFilesToText` 转为只读路径句柄文本。catalog 只在 `ctx.attachments` 可读时注入 resolver；缺失时保持文本模态。
+- **用户全局指令上下文**：`runtime-llm` 识别 DSH `agent-instructions` 消息，按结构化 `changes` 范围只转发用户全局段（如 `$DSH_HOME/AGENTS.md`、`.agents/AGENTS.md`），项目级 `AGENTS.md`/`CLAUDE.md` 段不转发——真实 DevEco 探测确认其原生读取项目指令，避免重复注入。无结构化归属的 `form: 'instructions'` 消息按原样转发。按消息 id 每次只发送未转发上下文，新增/更新随下一条提示发送；恢复后新的 adapter 实例重放一次当前上下文；轮次在产生任何 Agent 活动前出错时保持 pending，下一条提示重试。只转发指令上下文，不转发完整 system prompt、工具定义或 skills 目录，以免 DevEco 被引导去调用不存在的 DSH 工具。
+- **可逆性**：两项能力都只在本轮请求的内存数据路径中生效，不写 DSH profile、`customAgents` 或 DevEco/OpenCode 配置文件；卸载插件仍通过 `ctx.effect` 清理路由、会话、进程与注册项。
+- 真实 DevEco CLI 探测：红色 PNG 得到回复“红色”；`form: 'instructions'` 上下文中的代号得到 `DSH-CTX-51`；不发送 DSH 上下文、仅在有 `AGENTS.md` 的 cwd 下探测时，DevEco 原生加载并回复 `NATIVE-7421`，确认项目级指令需去重。
+- 审查修正（多模型审查，执行模型 DeepSeek V4.1 Flash 1214）：项目级指令过滤；预输出传输错误不提交上下文 id；attachments 不可用时不注入图片 resolver；补齐 locale 键 parity 测试。测试基线 67。
+- 复审修正（hy4-flash 复审，执行模型 DeepSeek V4.1 Flash 1214）：权限桥 `allowed-once` 仅映射 `allow_once`，拒绝路径只选 `reject_*`，无拒绝选项 fail closed；`respondPermission` 校验 optionId；不把 ACP `callId` 传入 DSH approval；`toolName` 保持 `name` 优先且 `title` 仅在不同于工具名时作为 `reason`；runtime-acp README 标注工具调用为部分字段翻译。测试基线 71。
 
 ## v0.1.3 定位
 
@@ -36,6 +38,15 @@ v0.1.3 在 v0.1.2 的统一 catalog 和 Settings 页面上补齐长期使用缺�
 - 客户端 slot 检查：`settings.section` 的 `agents`（order 25）、`conversation.input.right` 的 `agent-mode`（order 10）、`conversation.input.model` 的 priority -1 覆盖均 active；preset/header/hero 的隐藏覆盖也存在。
 - rc.2→rc.3 的 4 项升级说明涉及 Chat 预设工具、`computer-use` skill、CUA 默认启用和 CUA 原生构建清理，均不触及本插件的 LLM adapter、ACP runtime、Settings/composer slots、configEditor 或 storageDomain 接口。
 - 重复运行 `node scripts/workspace.mjs verify` 为 57 个测试通过（工作区 devDependencies 仍按 rc.2 安装，实时 rc.3 检查覆盖插件加载与 slot 注册）。
+
+## v0.1.2 定位
+
+v0.1.2 把“Agent 如何接入”抽成通用 catalog：Agent 定义是数据，协议由 backend 实现，DSH provider 路由由核心生成。DevEco Code 是第一个按独立 bundle 开发的专用 Agent；发布时由 staging 把开发 bundle 组合为一个顶层 bundle，并保留显式的 `core` / `agent-deveco` 子 bundle 分界。Agent 管理没有内置/外部分类，也没有启用/禁用状态；v0.1.2 补齐初始化引导、全量 Agent 测试连接、包默认定义种入和元数据编辑生命周期。
+
+- 核心契约、ACP 适配、Agent catalog 和 LLM 桥接不引用 DevEco；
+- `dsh-agent-deveco` 只贡献 DevEco 名称、命令、模式与 provider id 数据；开发期经独立 bundle 加载，发布期成为 `agent-deveco` 子 bundle；
+- `dsh-agent-mode` 是通用客户端 UI，从 Host catalog 读取 Agent/Mode，并新增 Settings Agents 管理页；
+- Agent 目前通过 ACP backend 接入，定义保存在 profile 的 `customAgents` 配置中；Agent 包提供的默认定义只种入一次，之后和手动添加的 Agent 在同一个列表中同权管理。
 
 ## 分层
 
@@ -164,6 +175,8 @@ interface AgentRuntime {
 
 `RuntimeEvent` 是协议无关的事件，包含 turn/start、text/delta、thought/delta、tool/start、tool/update、plan、permission/request、mode/changed、session/update、turn/end、error。
 
+`RuntimePromptInput` 保留 `text` 兼容字段，并可通过 `parts` 传递有序文本/图片内容；图片 part 为 base64 `data` 与 `mediaType`。只消费 `text` 的旧 runtime 仍可使用文本回退，ACP runtime 则按 parts 发送多模态 ACP prompt。
+
 能力声明与分级：
 
 - A：`session` + `resume` + `approvalBridge` + `toolBridge` + `subagents` + `teams`
@@ -180,12 +193,13 @@ ACP 适配器默认声明 `session`、`modes`、`modelCatalog`、`approvalBridge
 - `InProcessAcpTransport` 连接 SDK 的 `AgentApp`，使测试不需要启动子进程，适配器协议逻辑得到完整覆盖。
 - 每个 ACP 会话有独立的事件队列；ActiveSession 的更新和权限请求统一进入队列。
 - `prompt()` 必须在发送请求后才 yield `turn/start`，否则外部在收到 `turn/start` 后立即 `cancel()` 会产生竞态（“取消先于 prompt”）。
+- `RuntimePromptInput.parts` 被转换为 ACP prompt content blocks；文本与图片保持顺序。只有 `initialize` 的 `promptCapabilities.image: true` 时发送 ACP `image` 块，否则图片 part 替换为可读文本占位；纯文本调用继续发送字符串。
 - 权限请求通过 ACP 的 `session/request_permission` 进入 DSH 侧事件；调用方必须用 `respondPermission()` 回应，否则外部 Agent 会等待。
 - `session/new` 返回的 `configOptions` 中 `category: "model"` 的 select 选项被映射为 runtime 模型目录；`selectModel` 调用 `session/set_config_option`。
 - `resumeSession()` 优先 `session/resume`，连接后重挂 `session/update` 路由；Agent 仅支持 `loadSession` 时回退 `session/load`。SDK 2.15.0 稳定 builder 没有公开恢复入口，当前使用其与 `buildSession` 相同的会话更新挂接点，并已由进程内测试和真实 DevEco CLI 探测覆盖。
 - 自动化测试不启动真实 `deveco` 进程；真实 CLI 兼容性通过手工/授权探测覆盖（见下节），权限与完整工具流程仍需回归。
 
-## 真实 DevEco ACP 探测（2026-12-15 ~ 2026-12-16）
+## 真实 DevEco ACP 探测（2026-12-15 ~ 2026-12-17）
 
 本机 DevEco Code CLI：`0.3.0-stable`，`deveco acp` 存在。
 
@@ -198,6 +212,8 @@ ACP 适配器默认声明 `session`、`modes`、`modelCatalog`、`approvalBridge
 
 - `session/load` 与 `session/resume` 跨 CLI 进程调用成功；`session/new` → `session/prompt` → `session/close` → 新进程 `session/resume` 后，追问上一轮内容仍能回答。
 - 使用实际 `AcpAgentRuntime` + `AgentRuntimeLlmAdapter` 和进程内 binding 存储，第一条提示建立绑定并记住内容，销毁 runtime 后新实例通过 `resumeSession` 恢复，第二条提示正确回忆内容。
+- v0.1.4 实际 `AcpAgentRuntime` + `AgentRuntimeLlmAdapter` 注入 32×32 纯红 PNG 图片 part，DevEco 回复“红色”；随后注入 DSH `form: 'instructions'` 上下文消息，DevEco 按约定回复 `DSH-CTX-51`，验证图片 ACP content block 与指令上下文转发的真实兼容性。
+- H1 去重探测：在临时 cwd 放置 `AGENTS.md`，不注入任何 DSH 指令上下文，DevEco 原生加载并回复 `NATIVE-7421`；因此项目级指令不再由 adapter 转发，只保留 DSH 用户全局指令段。
 - 权限请求、工具调用和完整的 DSH GUI 会话恢复仍待真实环境回归。
 
 ## 产品层选择与 v0.1.2 实现
@@ -219,14 +235,15 @@ v0.1.2 选择第 3 条，并在其上增加通用 catalog、可逆 UI 覆盖和 
 
 - 插件只通过注册表/事件/Disposable 扩展 DSH；不修改 DSH 安装文件、内置预设或默认模型。
 - 插件卸载或禁用时必须移除自己注册的 runtime、provider 路由和监听，并关闭外部进程/会话。
+- 图片读取与用户全局指令转发只在每轮请求的内存中生效，不写入 DSH profile、`customAgents` 或 DevEco/OpenCode 配置；卸载后外部 Agent 配置与 DSH 原生能力保持原样。
 - 新功能必须可关闭或按 Agent 选择启用；不全局拦截 `llm/stream`，不覆盖自带 preset ID。
 - 测试用一个预先存在的 `native` provider 作哨兵：插件卸载后它必须仍在，且插件的路由必须全部消失。
 - 外部路由移除后，曾绑定这些路由的会话需要重新选择模型；这是 provider 生命周期，不影响 DSH 原生会话。
 
 ## 下一步顺序
 
-1. 在真实 DSH 中验收 v0.1.3：重启后继续已有会话、env/shell 编辑与 Test connection、行级 Reset 和缺失项 Restore。
-2. 用 `ctx.credentials` 记录承载密钥环境变量，补充非 ACP backend、图标编辑与 Agent 包默认定义升级策略。
-3. 补历史交接、DSH 工具桥、外部 Agent 工具卡投影、子代理预设/Agent Teams 工具桥（MCP loopback）。
-4. 实现 HarmonyOS 能力包的 MCP/Skills/检查工具，并验证原生模式和外部模式共用。
-5. 处理 GitHub release、icon/详情页、插件市场等发布与分发收尾。
+1. 在真实 DSH 中验收 v0.1.4：图片附件（含图片-only、文本+图片）、DSH 用户全局指令上下文和 v0.1.3 会话恢复在 DSH 0.3.0-rc.3 上共存；项目级 `AGENTS.md`/`CLAUDE.md` 只由 DevEco 原生加载，不重复转发；同时回归卸载后 DSH 原生控件、路由与外部 Agent 配置恢复原样。
+2. 评估并实现按会话的 DSH 工具/skills 桥（优先 MCP http/sse 的 DevEco 接入路径），解决 DSH 工具作用域、审批、递归/并发与卸载清理后再纳入。
+3. 受控融合更多 DSH 上下文（完整 system prompt、persona、历史/工具结果）；当前只转发 DSH 用户全局指令上下文，避免项目指令重复注入或误导 DevEco 调用不存在的 DSH 工具。
+4. 用 `ctx.credentials` 记录承载密钥环境变量；补充非 ACP backend、图标编辑与 Agent 包默认定义升级策略。
+5. 第二个 Agent 包、HarmonyOS 能力包、历史交接与正式发布分发留待 v0.2.x 及后续版本；v0.1.x 只作为内部检查点。

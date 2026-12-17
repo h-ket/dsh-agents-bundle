@@ -83,7 +83,11 @@ class ScriptedRuntime {
   }
 
   async *prompt(sessionId, input, options) {
-    this.prompts.push({ sessionId, text: input.text })
+    this.prompts.push({
+      sessionId,
+      text: input.text,
+      ...(input.parts === undefined ? {} : { parts: input.parts }),
+    })
     this.lastSignal = options?.signal
     yield { type: 'turn/start', sessionId }
     for (const item of this.script) {
@@ -101,7 +105,13 @@ class ScriptedRuntime {
     yield { type: 'turn/end', sessionId, stopReason: 'end_turn' }
   }
 
-  async cancel() {}
+  async cancel() {
+    const pending = this.pendingPermission
+    if (pending !== undefined) {
+      this.pendingPermission = undefined
+      pending.resolve(undefined)
+    }
+  }
 
   async close(sessionId) {
     this.closed.push(sessionId)
@@ -201,6 +211,205 @@ test('uses only the newest direct user message, not generated context', async ()
     ],
   })
   assert.equal(runtime.prompts[0].text, 'actual prompt')
+})
+
+test('advertises image input and forwards image attachments as prompt parts', async () => {
+  const runtime = new ScriptedRuntime()
+  let reads = 0
+  const adapter = createAdapter(runtime, {
+    resolveImage: async (attachment) => {
+      reads += 1
+      assert.equal(attachment.attachmentId, 'sha256:img')
+      return { data: 'aW1hZ2U=', mediaType: 'image/png' }
+    },
+  })
+  const resolved = await adapter.resolveModel('scripted-build', 'model-a')
+  assert.deepEqual([...resolved.inputModalities], ['text', 'image'])
+  const listed = await adapter.listModels('scripted-build')
+  assert.deepEqual([...listed[0].inputModalities], ['text', 'image'])
+
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-image',
+    messages: [{
+      id: 'user-image',
+      role: 'user',
+      content: [
+        { type: 'text', text: 'look ' },
+        {
+          type: 'image',
+          attachment: {
+            attachmentId: 'sha256:img',
+            mediaType: 'image/png',
+            bytes: 5,
+            width: 1,
+            height: 1,
+            name: 'cat.png',
+          },
+        },
+        { type: 'text', text: ' now' },
+      ],
+      source: { kind: 'user' },
+    }],
+  })
+  assert.equal(reads, 1)
+  assert.equal(runtime.prompts[0].text, 'look [image] now')
+  assert.deepEqual(runtime.prompts[0].parts, [
+    { type: 'text', text: 'look ' },
+    { type: 'image', data: 'aW1hZ2U=', mediaType: 'image/png', name: 'cat.png' },
+    { type: 'text', text: ' now' },
+  ])
+})
+
+test('forwards workspace instruction context once and then only new context', async () => {
+  const runtime = new ScriptedRuntime()
+  const adapter = createAdapter(runtime)
+  const context = (id, text) => ({
+    id,
+    role: 'user',
+    content: [{ type: 'text', text }],
+    source: { kind: 'agent-instructions', form: 'instructions', changes: [] },
+  })
+  const first = userMessage('first')
+  const second = userMessage('second')
+  const third = userMessage('third')
+  const ctx1 = context('ctx-1', '<system-reminder>AGENTS: follow rules</system-reminder>')
+  const ctx2 = context('ctx-2', '<system-reminder>Updated instructions</system-reminder>')
+
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-context',
+    messages: [ctx1, first],
+  })
+  assert.equal(
+    runtime.prompts[0].text,
+    '<system-reminder>AGENTS: follow rules</system-reminder>\n\nfirst',
+  )
+  assert.equal(runtime.prompts[0].parts, undefined)
+
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-context',
+    messages: [ctx1, first, second],
+  })
+  assert.equal(runtime.prompts[1].text, 'second')
+
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-context',
+    messages: [ctx1, first, second, ctx2, third],
+  })
+  assert.equal(
+    runtime.prompts[2].text,
+    '<system-reminder>Updated instructions</system-reminder>\n\nthird',
+  )
+})
+
+test('keeps instruction context pending when a prompt errors before agent activity', async () => {
+  const runtime = new ScriptedRuntime()
+  const adapter = createAdapter(runtime)
+  const context = {
+    id: 'ctx-retry',
+    role: 'user',
+    content: [{ type: 'text', text: '<system-reminder>Retry rules</system-reminder>' }],
+    source: { kind: 'agent-instructions', form: 'instructions', changes: [] },
+  }
+  const first = userMessage('first')
+  const second = userMessage('second')
+  const third = userMessage('third')
+  runtime.script = [{ type: 'error', code: 'PROTOCOL_ERROR', message: 'connection closed before delivery' }]
+
+  const firstChunks = await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-context-retry',
+    messages: [context, first],
+  })
+  assert.equal(firstChunks.at(-1)?.type, 'finish')
+  assert.equal(firstChunks.at(-1)?.reason.kind, 'error')
+
+  runtime.script = [{ type: 'text/delta', text: 'recovered' }]
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-context-retry',
+    messages: [context, first, second],
+  })
+  assert.equal(runtime.prompts[1].text, '<system-reminder>Retry rules</system-reminder>\n\nsecond')
+
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-context-retry',
+    messages: [context, first, second, third],
+  })
+  assert.equal(runtime.prompts[2].text, 'third')
+})
+
+test('forwards only DSH user-global instructions and leaves project instructions to the external agent', async () => {
+  const runtime = new ScriptedRuntime()
+  const adapter = createAdapter(runtime)
+  const mixedText = [
+    '<system-reminder>',
+    'The following workspace instructions may be relevant to your work.',
+    '',
+    'Instructions from: ~/.dsh/AGENTS.md',
+    '',
+    'GLOBAL-RULE',
+    '',
+    'Instructions from: AGENTS.md',
+    '',
+    'PROJECT-RULE',
+    '</system-reminder>',
+  ].join('\n')
+  const context = {
+    id: 'ctx-mixed-scopes',
+    role: 'user',
+    content: [{ type: 'text', text: mixedText }],
+    source: {
+      kind: 'agent-instructions',
+      form: 'instructions',
+      changes: [
+        { action: 'set', scope: 'user-global\u0000AGENTS.md', path: '~/.dsh/AGENTS.md' },
+        { action: 'set', scope: '.\u0000AGENTS.md', path: 'AGENTS.md' },
+      ],
+    },
+  }
+  const first = userMessage('first')
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-global-only',
+    messages: [context, first],
+  })
+  assert.match(runtime.prompts[0].text, /GLOBAL-RULE/)
+  assert.doesNotMatch(runtime.prompts[0].text, /PROJECT-RULE/)
+  assert.doesNotMatch(runtime.prompts[0].text, /Instructions from: AGENTS\.md/)
+
+  const projectUpdate = {
+    id: 'ctx-project-update',
+    role: 'user',
+    content: [{
+      type: 'text',
+      text: '<system-reminder>\nUpdated instructions from: AGENTS.md\n\nPROJECT-UPDATE\n</system-reminder>',
+    }],
+    source: {
+      kind: 'agent-instructions',
+      form: 'instructions',
+      changes: [{ action: 'replace', scope: '.\u0000AGENTS.md', path: 'AGENTS.md' }],
+    },
+  }
+  await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-global-only',
+    messages: [context, first, projectUpdate, userMessage('second')],
+  })
+  assert.equal(runtime.prompts[1].text, 'second')
 })
 
 test('publishes per-provider model catalogs and switches modes and models', async () => {
@@ -399,6 +608,33 @@ test('fails closed when no permission handler is configured', async () => {
 
   assert.deepEqual(runtime.permissionResponses, ['deny'])
   assert.equal(chunks.at(-1).reason.kind, 'stop')
+})
+
+test('fails closed when a permission request offers no reject option', async () => {
+  const runtime = new ScriptedRuntime()
+  runtime.script = [
+    {
+      type: 'permission/request',
+      options: [
+        { id: 'always', name: 'Allow always', kind: 'allow_always' },
+        { id: 'once', name: 'Allow once', kind: 'allow_once' },
+      ],
+    },
+    { type: 'text/delta', text: 'should not run' },
+  ]
+  const adapter = createAdapter(runtime)
+
+  const chunks = await collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-5-no-reject',
+    messages: [userMessage('ask permission without reject options')],
+  })
+
+  assert.deepEqual(runtime.permissionResponses, [])
+  assert.equal(chunks.at(-1)?.type, 'finish')
+  assert.equal(chunks.at(-1)?.reason.kind, 'aborted')
+  assert.equal(chunks.at(-1)?.reason.failure.code, 'RUNTIME_PERMISSION_UNAVAILABLE')
 })
 
 test('rejects auxiliary DSH requests and unsupported models before creating a session', async () => {

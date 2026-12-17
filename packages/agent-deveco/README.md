@@ -18,6 +18,8 @@ The default definition is registered with `ctx.agentCatalog.registerTemplate()`;
 
 DevEco Code `0.3.0-stable` advertises `agentCapabilities.loadSession` and `sessionCapabilities.resume`; verified probes show that `session/resume` works after `session/close` and across CLI processes while retaining conversation context. The generic ACP runtime uses `session/resume` first and falls back to `session/load`, while the catalog persists DSH-to-ACP bindings for restart recovery.
 
+DevEco also advertises `promptCapabilities.image: true` and `embeddedContext: true`. The generic runtime-llm adapter forwards DSH retained images as ACP image blocks and DSH user-global instructions as leading context; the real CLI probe answered a red test image with “红色” and followed an injected instruction context codeword. A follow-up probe without DSH context confirmed DevEco natively loads project `AGENTS.md` (answered `NATIVE-7421`), so project-level instruction sections are filtered out of DSH forwarding to avoid duplicate injection. No DevEco/OpenCode configuration is written by these per-request integrations.
+
 Configuration keys: `runtimeId`, `displayName`, `command`, `args`, `env`, `cwd`, `shell`, `capabilities`, `version`, `modelContextWindow`, `discoverModels`.
 
 The catalog's ACP backend probes DevEco's model list lazily through a temporary session. The fallback model id remains `__deveco_current__`; its display name is now `Current DevEco Code model`. The adapter advertises a large context window (default 1,000,000 tokens, overridable with `modelContextWindow`) because DevEco owns its own conversation context and DSH does not forward history.

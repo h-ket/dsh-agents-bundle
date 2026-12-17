@@ -1,5 +1,56 @@
 # Changelog
 
+## [0.1.4] - 2026-12-17
+
+本版本是内部开发检查点（非正式发布），继续 v0.1.x 的单 Agent 能力融合方向：让 DevEco Code 在 DSH 会话里实际接收图片附件，并接收 DSH 用户全局指令上下文（项目级指令由 DevEco 原生读取，不重复转发）。
+
+### 新增
+
+- Runtime prompt 支持有序多模态 parts：
+  - `RuntimePromptInput.parts` 增加文本与图片 part；
+  - 图片以 base64 数据与媒体类型传入，兼容仅消费 `text` 的旧 runtime。
+- `dsh-runtime-acp`：
+  - 根据 ACP `promptCapabilities.image` 发送 ACP `image` content block；
+  - 不支持图片的 ACP Agent 收到可读文本占位，不丢整条提示；
+  - 文本与图片交错顺序保留。
+- `dsh-runtime-llm`：
+  - 可选 `resolveImage` 附件解析器；配置后 `listModels`/`resolveModel` 声明 `['text','image']`，否则保持纯文本；
+  - 从 DSH 最新直接用户消息中提取保留图片，解析为 base64 prompt parts；被 DSH offload 的图片保持占位；
+  - 转发 DSH `agent-instructions` 的用户全局指令段（如 `$DSH_HOME/AGENTS.md`、`.agents/AGENTS.md`）；按结构化 `changes` 过滤掉项目级 `AGENTS.md`/`CLAUDE.md` 段（真实 DevEco 探测确认其原生读取项目指令，避免重复注入）；无结构化归属的 `form: 'instructions'` 消息按原样转发；
+  - 每条上下文按消息 id 只发送一次，新增用户全局上下文随下一条提示发送；适配器重连/恢复后重放一次当前上下文；轮次在产生任何 Agent 活动前出错时保持 pending，由下一条提示重试；
+  - 轮次在成功/产生 Agent 活动后提交已发送上下文 id，错误路径不再把未送达指令静默标记为已发送。
+- `dsh-agent-catalog`：
+  - 通过 `ctx.attachments.readImage` 提供图片 resolver，只读读取并转 base64；
+  - 仅当 `ctx.attachments` 服务可用且提供 `readImage` 时，才向 ACP adapter 注入 resolver（否则不声明 image 模态）；不写 `customAgents` 或任何外部 Agent 配置。
+- 验证与测试：
+  - 真实 DevEco CLI 端到端探测：发送 32×32 纯红 PNG，模型回复“红色”；发送 `form: 'instructions'` 上下文，模型回复约定代号 `DSH-CTX-51`；
+  - H1 去重探测：仅在 cwd 放置 `AGENTS.md`、不发送任何 DSH 指令上下文时，真实 DevEco 原生加载并回复 `NATIVE-7421`，确认项目级指令不能再次转发；
+  - 自动化测试覆盖 ACP 图片内容块与文本回退、图片 resolver/模态、用户全局指令去重与增量转发、项目级段过滤、预输出失败重试、attachments 服务缺失时不注入 resolver，以及 locale 键 parity；
+  - 总测试数 71（含 hy4-flash 复审后的权限桥与协议修正测试）。
+
+### 行为变化
+
+- 仅当 catalog 探测到可用的 attachments 服务时才注入 resolver；标准 DSH 组合声明 image 输入模态，缺失 attachments 的组合回退纯文本模态。
+- 只有包含非空文本或图片的直接用户消息才会触发外部提示；图片-only 消息现在可以发送。
+- DSH 用户全局指令上下文不会进入 DSH profile 或 DevEco 配置；仅在当前会话请求中转发。项目级 `AGENTS.md`/`CLAUDE.md` 不由插件转发。
+
+### 收尾修正：权限桥与协议可读性（hy4-flash 复审后）
+
+- **权限 fail closed**：`allowed-once` 只映射 ACP `allow_once`，不再回退 `allow_always`；拒绝路径与 runtime-llm 回退只选择 `reject_*` 选项，无拒绝选项时不回传任何允许项，取消该轮并返回 `RUNTIME_PERMISSION_UNAVAILABLE`。
+- **optionId 校验**：ACP `respondPermission` 只接受该权限请求提供的 optionId，未知 id 抛 `AgentRuntimeError('INVALID_ARGUMENT')` 且保留 pending 请求。
+- **callId / toolName**：不再把外部 ACP `toolCallId` 作为 DSH `ApprovalRequest.callId` 传入；`toolName` 保持机器名 `name` 优先，仅当 `title` 与工具名不同时写入 `reason`，避免重复。
+- **文档/契约**：runtime-acp README 标注工具调用为部分字段翻译、不投影为 DSH 工具卡；审查报告、架构文档与验收清单同步状态和更正（R1–R4）。
+
+### 已知限制
+
+- 尚未实现 DSH 工具/skills 的 MCP 工具桥：DevEco 不能调用 DSH 的工具、子代理/团队、Goal 或 skills，也不能读取 DSH skills 目录。
+- 不转发完整 DSH system prompt、工具定义、历史对话或工具结果；只转发 DSH 用户全局指令段，避免项目指令重复注入，也避免 DevEco 被指向不存在的 DSH 工具。
+- 图片仅支持 DSH 归一化后的 PNG/JPEG/WebP/GIF 附件；被 offload 或 ACP Agent 不支持的图片会变为占位文本。
+- 适配器重连后当前用户全局指令上下文会重放一次；去重状态仅在进程内，未持久化到会话绑定。预输出错误后的重试可能与已部分送达的上下文重复一次，这是为避免静默丢失而选择的保守取舍。
+- 文本-only 的 ACP Agent 在标准 DSH 组合下仍会看到 image 模态声明，实际图片会被替换为占位文本；模型模态声明尚未按每个 ACP Agent 的 `promptCapabilities.image` 收紧。
+- DSH 审批只能授予一次，权限桥不提供持久“总是允许”；工具卡投影尚未实现时，外部 callId 不传入 DSH ApprovalRequest。
+- 保留 v0.1.3 的限制：密钥环境变量、图标编辑、密钥 UI、已删除 DSH 会话的旧绑定清理仍未实现；界面视觉原生感不是本版目标。
+
 ## [0.1.3] - 2026-12-16
 
 本版本聚焦“现有 Agent 可持续使用”的使用体验：会话跨重启恢复、启动环境编辑和包默认 Agent 原位重置。

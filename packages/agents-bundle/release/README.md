@@ -30,9 +30,14 @@ DevEco Code CLI 只在实际使用 DevEco Agent 时才启动，但需要本机�
 - 在 composer 提供 Agent / Mode / Model 选择；
 - Agent 包提供的默认定义首次加载时种入本地 `customAgents` 定义表，之后与本地添加的 ACP Agent 完全同权，统一显示在同一个列表；
 - DSH session 与外部 ACP session 的绑定持久化在 `storageDomain`；完整重启 DSH、runtime 重建或 ACP `session/close` 后，继续原会话时会尝试 `session/resume`（回退 `session/load`）恢复上下文；恢复失败会给出可读错误，明确失效的绑定清理后下一条消息新建外部会话；
+- DSH 中的图片附件通过 `ctx.attachments` 读取并作为 ACP `image` content block 转发；ACP Agent 不支持图片时以文本占位。普通文件附件按 DSH 的只读路径句柄文本传递；
+- DSH 的用户全局指令上下文（如 `$DSH_HOME/AGENTS.md`、`.agents/AGENTS.md`）按消息去重转发给 DevEco；项目级 `AGENTS.md`/`CLAUDE.md` 由 DevEco 原生读取，不重复转发；新增/更新用户全局上下文随下一条提示发送；
 - Settings → Agents 可添加、测试、编辑、删除所有 Agent；所有 Agent 行支持 Test connection、Edit 和 Remove，已修改的包默认 Agent 还支持 **Reset to default / 恢复默认**；
 - 编辑表单可修改非敏感环境变量（每行 `NAME=value`）和系统 shell 模式（自动/开启/关闭），Test connection 与保存使用相同配置；
 - 编辑 Agent 的名称、描述、默认模式不重启运行时；修改启动命令、参数、cwd、env/shell、模式等运行字段才会重建并提示会话可能中断；
 - 删除种入后的 DevEco Code 不会因为 `agent-deveco` 子 bundle 仍安装而自动恢复；工具栏 **Restore package defaults / 恢复包默认 Agent** 可重新添加被删除的包默认 Agent，不覆盖已存在/已编辑的 Agent；
 - 没有内置/外部分类和启用开关；
 - 当前仅支持 ACP 协议；非敏感环境变量和系统 shell 开关已可编辑，密钥环境变量、图标和自定义 shell 类型尚未提供；请勿把密钥写入环境变量。
+- 图片与用户全局指令转发只作用于当前请求，不写 profile 或 DevEco/OpenCode 配置；插件卸载/禁用后原生 DSH 控件、路由、会话与子进程恢复，外部 Agent 配置保持原样；
+- 尚未实现 DSH 工具/skills 的 MCP 工具桥、完整 DSH system prompt/历史转发；DevEco 还不能调用 DSH 工具、子代理/团队或 skills。
+- 权限桥 fail closed：DSH 一次性允许只映射 ACP `allow_once`，不会升级为 `allow_always`；ACP 权限请求没有拒绝选项时取消当前轮（`RUNTIME_PERMISSION_UNAVAILABLE`）；DSH 暂无持久“总是允许”通道，外部工具调用不会投影为 DSH 工具卡。
