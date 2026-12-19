@@ -1,5 +1,7 @@
 # DSH Agents v0.1.7 验收清单
 
+> **Fork 后状态（2026-12-19）：仅适用于 v0.1.7 实现基线的历史验收。** 新主线及阶段通过门槛见[方向基线](direction.md)、[路线图](roadmap.md)和[受管委托运行时设计](design/governed-delegation.md)。本清单中的命令、测试基线、能力声明与开放项仍可用于核对 v0.1.7，不代表新路线验收，也不要求继续完成旧展望后再启动 R0/R1。
+
 当前安装包：内部检查点 `dist/local/dsh-agents-bundle`（`0.1.7`），顶层 patch 由 `subbundles/core` 和 `subbundles/agent-deveco` 组成。开发期可用 `--split` 生成独立 bundle。v0.1.x 不作为正式发布版本。
 
 本版本是“单 Agent 能力收束版”：只读上下文桥增加当前 Goal，配置增加基于 DSH `ctx.credentials` 的密钥环境引用，ACP 增加可选 `session/list` 核对与 `acp-backend` 生命周期测试；不开放 Goal 修改、通用 DSH 工具执行/写操作、原生工具卡或多 Agent 蜂巢。之后 v0.1.8 只做单 Agent 封版、体验清理与真实验收。

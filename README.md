@@ -1,12 +1,15 @@
 # dsh-agents-bundle
 
-Pluggable external agent runtimes for DeepSeek Harness (DSH).
+> **Fork 方向状态（2026-12-19）**<br>
+> 本 fork 的后续主线是**受管委托与可收放的外部自治**：让以 DSH 为代表的统一主体，把边界清楚的真实任务委托给保留自主循环的外部 Agent，再按契约收回、验收和集成成果。它不再以接入更多 Agent 或把所有外部 Agent 做成原生团队成员为战略中心。<br>
+> 规范入口：[方向](docs/direction.md) · [路线图](docs/roadmap.md) · [受管委托运行时设计](docs/design/governed-delegation.md) · [文档索引](docs/README.md)。<br>
+> 当前可运行代码仍是 **v0.1.7**；下方是已实现基线和历史说明，不代表新路线已经实现。与旧展望冲突时，以新方向文档为准。
 
-个人实验项目：起于“第一次向 AI 许愿得到的产品”，当前从已安装的 DevEco Code 开始验证并驱动通用底座；DevEco 是第一个可实测的 ACP 特例，不是项目边界。质量仍较粗糙，不建议在生产环境使用，本仓库主要用于记录架构演进与开发实验。
+个人实验项目。原路线从已安装的 DevEco Code 开始验证 ACP 单 Agent 接入与通用底座；这些实现、测试和可逆性资产仍是新主线的基线，但不再决定后续产品形态。质量仍较粗糙，不建议在生产环境使用，本仓库主要用于记录架构演进与开发实验。
 
-目标是让 DSH 成为 Agent 宿主和编排层：外部 Agent（DevEco Code、Antigravity、Claude Code、Codex 等）作为可插拔运行时接入，保留自己的模型、工具、skills 和登录状态；会话、审批、子代理和团队由 DSH 统一管理。
+**v0.1.7 已实现的定位（历史基线）**：让 DSH 成为 Agent 宿主和编排层，外部 ACP Agent 可作为当前会话的运行时，保留自己的模型、工具、skills 和登录状态；DSH 管理会话、审批、展示和持久恢复。按新方向，这一“外部 Agent 直接当主模型/模式”的能力保留为单 Agent 直接模式，不再是多 Agent 主线。
 
-当前版本：**v0.1.7**（内部开发检查点，不是正式发布版本）。本版是“单 Agent 能力收束版”：只读 capability bridge 增加技能 + 当前 Goal 上下文模式，支持基于 DSH `ctx.credentials` 的密钥环境引用，加入 ACP `session/list` 非破坏性会话核对与 `acp-backend` 生命周期补强；随后 v0.1.8 进入单 Agent 封版与体验清理，v0.2 再进入原生深度/多 Agent。完整版本说明见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本：**v0.1.7**（内部开发检查点，不是正式发布版本）。本版是原路线的“单 Agent 能力收束版”：只读 capability bridge 增加技能 + 当前 Goal 上下文模式，支持基于 DSH `ctx.credentials` 的密钥环境引用，加入 ACP `session/list` 非破坏性会话核对与 `acp-backend` 生命周期补强。原计划的后续“封版 → v0.2 原生深度/多 Agent”已被本 fork 的新[路线图](docs/roadmap.md)取代；v0.1.8 仅保留为可选的基线收尾。完整版本说明见 [CHANGELOG.md](CHANGELOG.md)。
 
 兼容性基线：DSH `>=0.3.0-rc.1 <0.4.0-0`，Node.js `>=24.0.0`；本机开发与验收基线为 DSH 0.3.0-rc.3（已确认 v0.1.3 的插件行与客户端 slots 在 rc.3 正常加载）。
 
@@ -51,7 +54,7 @@ DSH：会话 / 审批 / 子代理 / 团队 / 预设 / UI
 - `dsh-agents-bundle` 是薄入口，不承载业务逻辑。
 - `dsh-agent-mode` 是通用客户端 UI，不包含 DevEco 硬编码；DevEco Agent 包在开发期独立、发布期作为显式子 bundle 组合。
 
-更上层的产品理念、取舍原则与竞品参照（DSH-Go、dsh-ccgui、dsh-oh-my-claude、dsh-acp-adapter；可逆恢复性、极简主义、深度融合）见 [docs/product-principles.md](docs/product-principles.md)；其中会直接影响架构的结论见 [docs/architecture.md](docs/architecture.md) 的“生态参照与架构取舍”。
+原路线的产品理念、取舍原则与竞品参照见 [docs/product-principles.md](docs/product-principles.md)，其中会直接影响旧架构的结论见 [docs/architecture.md](docs/architecture.md) 的“生态参照与架构取舍”。两篇现作为 v0.1.7 及以前的历史基线保留；新路线的方向、阶段与架构分别见 [方向](docs/direction.md)、[路线图](docs/roadmap.md) 与 [受管委托运行时设计](docs/design/governed-delegation.md)。
 
 ## v0.1.7 定位
 
@@ -327,20 +330,12 @@ node scripts/smoke-deveco.mjs
 - v0.1.6：`compat:probe` 在真实 DSH `0.3.0-rc.3`（通过应用内置 Node）下核验开发依赖版本、核心 API、`dsh-tool-skill` 的 `excludedSkills`/`allowHostSwitch`/snapshot 约定与技能名校验；普通 Node 下可核验开发包/ACP SDK 契约。`smoke:capabilities` 通过真实 ACP SDK 的进程内 Agent 与真桥跑通技能列表/加载、图片输入、连接关闭后的自动重连/resume 并重新附桥。自动化测试基线 **101**；尚未逐项跑真实登录环境的 GUI。
 - v0.1.7：新增 `context` 桥（skills + 只读 `goal_get`）、`secretEnv` 凭据引用与每次 spawn 的 `envProvider`、ACP `session/list` 分页与运行时契约、resume 缺失核对、`createAcpAgentBackend` 可注入工厂与桥生命周期路径测试；`compat:probe` 增加运行时 `dsh-credentials`/`dsh-goal` 契约特征检查，`smoke:capabilities` 扩展到 `goal_get`。五审/六审后新增 W1 取消/spawn 竞态、W2 畸形/截断列表、W3 三处取消错误码、S1 大小写 env 冲突、指纹键序、Goal 截断等负路径测试；测试基线 **116**。真实 DevEco `session/list` 实例级探测仍待人工/授权探针确认。
 
-## v0.1.8 封版与后续方向
+## 后续方向（Fork）
 
-- v0.1.8 单 Agent 封版：a11y/i18n 清理、菜单键盘焦点、错误提示与文案、V29 手工迭代器边界、完整 CI、真实 GUI/权限/多模型/卸载回归；只修缺陷，不加新能力。
-- v0.2 原生深度接入预研与多 Agent：按 [ADR](docs/design/v0.2-native-integration.md) 时间盒验证 DSH 0.3.0-rc.3 的输入准入、会话投影、原生审批/渲染、DevEco `fork`/交接语义与官方 subagent/agent-team 衔接；go/no-go 后再决定是否脱离当前 LLM provider seam。
-- DSH 工具桥：任何写/执行工具必须先有宿主侧逐调用审批、持久审计（M9）、幂等/递归/并发约束与原生工具卡投影；v0.1.7 只读 skills/Goal，不再扩写面。
-- 复审遗留低项：V29 手工持有迭代器不消费时 generator 清理、a11y/i18n、完整 CI、真实多模型/权限/桌面端 GUI 回归；V6/V7/V17/V18 的关键项已在 v0.1.6 补齐。
-- 完整 DSH system prompt、persona 与历史上下文的受控融合；当前只转发 DSH 用户全局指令上下文，避免把项目指令重复注入 DevEco，也避免把 DevEco 不能调用的 DSH 工具说明作为误导性系统提示。
-- `ctx.credentials` 密钥环境引用已完成：配置/AgentView 只含引用名，值由 DSH 持有并在 spawn 时解析；后续可按 DSH 凭据 UI 体验继续优化。
-- 第二个 ACP Agent 包或非 ACP 协议 backend；Agent 包默认定义的升级策略与旧绑定清理。
-- 外部 Agent 工具卡投影、历史交接和 Agent Teams 工具桥；子代理预设的完整作用域；当前仍停留 provider seam，见 v0.2 ADR。
-- DSH Native 模型列表过滤；跨会话的用户模型/思考档位偏好持久化；DevEco 每个模型的推理档位逐项探测。
-- `deveco-*` 路由、模型探测、子代理选择和权限提示的正式 GUI 回归；真实 DevEco Code CLI 的完整工具/权限流程验证。
-- `dsh-pack-harmonyos` 的实际工具、Skills、Inspector 与静态检查。
-- 正式发布与分发留待后续版本；v0.1.x 只作为内部检查点，不作为发布版本。
+- **战略主线已切换。** 后续路线以 [受管委托运行时设计](docs/design/governed-delegation.md)为技术展开，以 [路线图](docs/roadmap.md)的 R0–R3 与 Go/No-Go 条件为推进和止损依据。优先证明“DSH 主 Agent 显式委托一个外部 Agent、隔离执行、收回证据并验收”的闭环，而不是继续扩张 provider、原生团队或协议广度。
+- **v0.1.8 仅作为 v0.1.7 基线的收尾/稳定工作。** 已登记的 a11y/i18n、真实 GUI/权限回归、V29 迭代器边界、完整 CI 与清洁卸载等按维护价值处理；只修缺陷，不把封版当作新路线的必经里程碑，也不自动进入 v0.2 的旧计划。
+- **旧展望不再自动续期。** 原 README 中继续追加第二个 Agent 包、完整原生团队/工具卡投影、历史交接、更多模型偏好或通用发布分发等条目，已由新 [路线图](docs/roadmap.md)重新排序或暂缓。任何写/执行能力仍需满足逐调用审批、持久审计、幂等/并发与恢复边界；只读桥不因此升级为无约束写桥。
+- **历史实现细节仍可查阅。** v0.1.3–v0.1.7 能力、证据和未完成审查项保留在本文后续章节与 [文档索引](docs/README.md)列出的记录中；它们证明基线是什么，不构成新路线的交付承诺。
 
 ## License
 
