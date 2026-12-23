@@ -1,8 +1,8 @@
 # dsh-agents-bundle
 
-> **Fork 方向状态（2026-12-22）**<br>
-> 本 fork 的后续方向是**统一主体下的动态多 Agent 工作流优化**：DSH 主 Agent 持有目标、预算、审批与最终验收；根据任务结构和运行时状态动态选择单 Agent、工具、不同模型的本地子 Agent 或受控外部 ACP 执行者。约束稳定，路径不预先固定。<br>
-> 规范入口：[方向](docs/direction.md) · [路线图](docs/roadmap.md) · [R1 路由设计](docs/design/workflow-routing.md) · [R0 执行记录](docs/execution-record-r0-workflow-validation.md) · [文档索引](docs/README.md)。<br>
+> **方向基线（v0.2，2026-12-24）**<br>
+> 本项目聚焦**统一主体下的 Agent 执行与治理机制**：可靠接入并管理外部 ACP Agent、只读能力桥、凭据引用与会话恢复；把受控只读委托/路由原型作为默认关闭、可失败的实验机制，不再把“动态多 Agent 工作流优化”当作已验证总方向。不同目的/任务下的效率策略与度量由独立 `dsh-workflow-bundle` 草案承担（截至 2026-12-24 仅有方向文档，未实现、无代码依赖）。<br>
+> 规范入口：[方向](docs/direction.md) · [路线图（历史阶段与收敛状态）](docs/roadmap.md) · [R1 机制设计](docs/design/workflow-routing.md) · [alpha.3 收敛方案](docs/next-version-plan-alpha3.md) · [文档索引](docs/README.md)。<br>
 > 当前版本为 **v0.2.0-alpha.2 实验性开发检查点**（2026-12-23）：在 alpha.1 的 R1 只读路由/薄执行器/最小预设基础上，新增 R1 评测协议与会话采集、加固后合成真实模型 paired smoke（routed 未显示净优势）、metadata/依赖闭包/外部 ACP 权限前提门禁、验收清单与 Windows CI。真实任务需求、独立留出与稳定净收益仍未证明；下方为 v0.1.7 及以前基线和历史说明，与旧展望冲突时以新方向文档为准。
 > **alpha.3 收敛开发中**（版本号收尾前保持 alpha.2）：策略已降为 `r1-lab-2`，全部 R1 推荐按 pilot/unverified 对待并冻结新路由功能；先补齐公平匹配基线与独立留出，再决定保留还是收敛。见 [alpha.3 方案](docs/next-version-plan-alpha3.md)。
 
