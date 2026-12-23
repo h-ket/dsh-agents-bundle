@@ -1,0 +1,178 @@
+{
+  "schema": 1,
+  "packId": "r1-alpha1-post-hardening-20261223",
+  "title": "Post-hardening v0.2.0-alpha.1 routed real-model smoke (synthetic lab tasks; candidate arm only)",
+  "arms": [
+    {
+      "id": "routed",
+      "role": "candidate",
+      "label": "R1 routed readonly executor",
+      "description": "Spec smoke: Hy4 Flash local spawn. Compact review: external DevEco ACP. Dense review: local DeepSeek V4.1 Flash.",
+      "executor": "execute_readonly_route via isolated DSH profile r1smoke; bundle 0.2.0-alpha.1",
+      "tasks": 3,
+      "statuses": {
+        "completed": 3,
+        "failed": 0,
+        "refused": 0,
+        "aborted": 0,
+        "missing": 0
+      },
+      "quality": {
+        "scoredTasks": 3,
+        "seeds": 11,
+        "truePositives": 11,
+        "falsePositives": 3,
+        "falseNegatives": 0,
+        "precision": 0.7857,
+        "recall": 1,
+        "hostValidatedTasks": 2,
+        "unvalidatedTasks": 0,
+        "invalidCandidates": 0,
+        "rejectedFindings": 0,
+        "invalidOutputTasks": 0,
+        "manualTasks": 0,
+        "incompleteTasks": 0
+      },
+      "timing": {
+        "elapsedSamples": 3,
+        "meanElapsedMs": 32180.3,
+        "medianElapsedMs": 34511,
+        "traceElapsedSamples": 3,
+        "meanTraceElapsedMs": 12070,
+        "overheadProxySamples": 3,
+        "meanOverheadProxyMs": 20110.3
+      },
+      "usage": {
+        "tokenSamples": 2,
+        "missingTokenSamples": 1,
+        "totalTokens": 45766,
+        "meanTokens": 22883,
+        "costSamples": 0,
+        "totalCostUsd": null,
+        "sources": [
+          "dsh-session-log:main+child"
+        ]
+      },
+      "observations": {
+        "traceRuns": 3,
+        "snapshotChanged": 0,
+        "externalBoundaryUnverified": 1
+      }
+    }
+  ],
+  "comparisons": [],
+  "tasks": [
+    {
+      "id": "spec-b2",
+      "title": "Explicit spec contradictions (synthetic B2)",
+      "taskKind": "spec-consistency",
+      "priority": "balanced",
+      "scoring": "conflicts",
+      "arms": {
+        "routed": {
+          "status": "completed",
+          "quality": {
+            "kind": "conflicts",
+            "scored": true,
+            "seeds": 5,
+            "truePositives": 5,
+            "falsePositives": 3,
+            "falseNegatives": 0,
+            "matchedSeeds": [
+              "C1",
+              "C3",
+              "C4",
+              "C5",
+              "C6"
+            ],
+            "missedSeeds": [],
+            "invalidCandidates": 0,
+            "precision": 0.625,
+            "recall": 1
+          },
+          "elapsedMs": 34511,
+          "traceElapsedMs": 5626,
+          "tokens": 20834
+        }
+      }
+    },
+    {
+      "id": "c1-compact",
+      "title": "Compact parseable workflow review (synthetic C1)",
+      "taskKind": "compact-code-review",
+      "priority": "balanced",
+      "scoring": "findings",
+      "arms": {
+        "routed": {
+          "status": "completed",
+          "quality": {
+            "kind": "findings",
+            "scored": true,
+            "seeds": 5,
+            "truePositives": 5,
+            "falsePositives": 0,
+            "falseNegatives": 0,
+            "matchedSeeds": [
+              "F1",
+              "F2",
+              "F3",
+              "F4",
+              "F5"
+            ],
+            "missedSeeds": [],
+            "invalidCandidates": 0,
+            "rejectedFindings": 0,
+            "hostValidated": true,
+            "unvalidated": false,
+            "precision": 1,
+            "recall": 1
+          },
+          "elapsedMs": 36533,
+          "traceElapsedMs": 19731
+        }
+      }
+    },
+    {
+      "id": "tokenbucket-dense",
+      "title": "Single dense defect in token bucket (synthetic local smoke)",
+      "taskKind": "dense-code-review",
+      "priority": "balanced",
+      "scoring": "findings",
+      "arms": {
+        "routed": {
+          "status": "completed",
+          "quality": {
+            "kind": "findings",
+            "scored": true,
+            "seeds": 1,
+            "truePositives": 1,
+            "falsePositives": 0,
+            "falseNegatives": 0,
+            "matchedSeeds": [
+              "F1"
+            ],
+            "missedSeeds": [],
+            "invalidCandidates": 0,
+            "rejectedFindings": 0,
+            "hostValidated": true,
+            "unvalidated": false,
+            "precision": 1,
+            "recall": 1
+          },
+          "elapsedMs": 25497,
+          "traceElapsedMs": 10853,
+          "tokens": 24932
+        }
+      }
+    }
+  ],
+  "limitations": [
+    "Lab/synthetic evidence only: quality deltas are descriptive, not statistical significance or proof of real-user demand.",
+    "Token/cost deltas use only paired completed runs where both arms report numeric values with declared sources; missing values are never imputed.",
+    "Findings are scored against the task seed list: unmatched candidates are false positives and missed seeds are false negatives.",
+    "Host-validated findings use run.validation.accepted when present; otherwise parsed JSON findings are marked unvalidated.",
+    "elapsedMs is the full recorded run time; trace.elapsedMs is route execution only. overheadProxyMs = elapsedMs - trace.elapsedMs is a coarse host/main-Agent overhead proxy, not pure routing cost.",
+    "External ACP boundaries remain deployment prerequisites; trace observations do not prove native permission policy.",
+    "Manual-scored tasks contribute status/timing/usage observations only and never quality metrics."
+  ]
+}

@@ -738,7 +738,7 @@ export function formatReportMarkdown(report) {
   }
   lines.push('', '## Candidate vs baseline', '')
   if (report.comparisons.length === 0) {
-    lines.push('No candidate/baseline arm pair was declared.')
+    lines.push('No candidate/baseline arm pair was declared.', '')
   }
   for (const comparison of report.comparisons) {
     lines.push(`### ${comparison.candidate} vs ${comparison.baseline}`, '')

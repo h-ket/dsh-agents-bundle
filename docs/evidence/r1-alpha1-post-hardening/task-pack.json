@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "packId": "r1-alpha1-post-hardening-20261223",
+  "title": "Post-hardening v0.2.0-alpha.1 routed real-model smoke (synthetic lab tasks; candidate arm only)",
+  "arms": [
+    {
+      "id": "routed",
+      "role": "candidate",
+      "label": "R1 routed readonly executor",
+      "executor": "execute_readonly_route via isolated DSH profile r1smoke; bundle 0.2.0-alpha.1",
+      "description": "Spec smoke: Hy4 Flash local spawn. Compact review: external DevEco ACP. Dense review: local DeepSeek V4.1 Flash."
+    }
+  ],
+  "tasks": [
+    {
+      "id": "spec-b2",
+      "title": "Explicit spec contradictions (synthetic B2)",
+      "taskKind": "spec-consistency",
+      "priority": "balanced",
+      "promptFile": "tasks/spec-b2.txt",
+      "scoring": {
+        "kind": "conflicts",
+        "seeds": [
+          { "id": "C1", "sections": ["1"], "anyTerms": ["60"] },
+          { "id": "C3", "sections": ["3"] },
+          { "id": "C4", "sections": ["4"] },
+          { "id": "C5", "sections": ["5"] },
+          { "id": "C6", "sections": ["6"] }
+        ]
+      }
+    },
+    {
+      "id": "c1-compact",
+      "title": "Compact parseable workflow review (synthetic C1)",
+      "taskKind": "compact-code-review",
+      "priority": "balanced",
+      "promptFile": "tasks/c1-compact.txt",
+      "scoring": {
+        "kind": "findings",
+        "seeds": [
+          { "id": "F1", "file": "src/leaseStore.js", "lineStart": 15, "lineEnd": 16 },
+          { "id": "F2", "file": "src/workflowRunner.js", "lineStart": 44, "lineEnd": 48 },
+          { "id": "F3", "file": "src/workflowRunner.js", "lineStart": 34, "lineEnd": 38 },
+          { "id": "F4", "file": "src/tokenBucket.js", "lineStart": 19, "lineEnd": 21 },
+          { "id": "F5", "file": "src/audit.js", "lineStart": 5, "lineEnd": 8 }
+        ]
+      }
+    },
+    {
+      "id": "tokenbucket-dense",
+      "title": "Single dense defect in token bucket (synthetic local smoke)",
+      "taskKind": "dense-code-review",
+      "priority": "balanced",
+      "promptFile": "tasks/tokenbucket-dense.txt",
+      "scoring": {
+        "kind": "findings",
+        "seeds": [
+          { "id": "F1", "file": "src/tokenBucket.js", "lineStart": 19, "lineEnd": 21, "anyTerms": ["Math.max"] }
+        ]
+      }
+    }
+  ]
+}

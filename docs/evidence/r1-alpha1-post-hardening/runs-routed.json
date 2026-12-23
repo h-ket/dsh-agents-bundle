@@ -1,0 +1,233 @@
+{
+  "schema": 1,
+  "packId": "r1-alpha1-post-hardening-20261223",
+  "runs": [
+    {
+      "taskId": "spec-b2",
+      "armId": "routed",
+      "status": "completed",
+      "output": "{\"conflicts\":[{\"id\":\"C1\",\"sections\":[\"1\",\"1\"],\"first\":\"登录后的访问令牌有效期为 60 分钟，到期后必须重新验证身份。\",\"second\":\"登录状态永久有效，无需再次验证。\",\"summary\":\"同一章节同时要求60分钟后必须重新验证与永久有效无需再次验证。\"},{\"id\":\"C2\",\"sections\":[\"2\",\"2\"],\"first\":\"访客无需加入组织即可浏览公开仓库的代码、提交历史和议题列表。\",\"second\":\"访客也可以直接向受保护的发布分支推送修复提交，无需管理员批准。\",\"summary\":\"同一章节中访客权限与受保护发布分支无需批准推送的规定冲突，因受保护分支语义要求保护但此处允许访客直接推送。\"},{\"id\":\"C3\",\"sections\":[\"3\",\"3\"],\"first\":\"任何改动进入主分支前必须由至少两名非作者的维护者批准。\",\"second\":\"仅获得一名非作者维护者批准时，改动可以立即合并到主分支。\",\"summary\":\"同一章节同时要求进入主分支前至少两名批准与一名批准即可立即合并。\"},{\"id\":\"C4\",\"sections\":[\"4\",\"4\"],\"first\":\"单个文件超过 100 MB 时，推送必须被拒绝。\",\"second\":\"平台同时允许用户通过网页上传最大 2 GB 的单个文件并直接提交。\",\"summary\":\"同一章节同时规定超过100 MB的单个文件推送必须拒绝与可上传提交最大2 GB的单个文件。\"},{\"id\":\"C5\",\"sections\":[\"5\",\"5\"],\"first\":\"代码、议题和合并请求立即永久销毁，且不保留任何副本。\",\"second\":\"已删除的仓库可以在 30 天内由所有者一键恢复全部内容。\",\"summary\":\"同一章节同时要求删除后立即永久销毁且无副本与30天内可恢复全部内容。\"},{\"id\":\"C6\",\"sections\":[\"6\",\"6\"],\"first\":\"受保护分支的主分支禁止任何人强制推送。\",\"second\":\"具有维护者角色的成员可以对任意分支执行强制推送，包括主分支。\",\"summary\":\"同一章节同时规定主分支禁止任何人强制推送与维护者可对包括主分支在内的任意分支强制推送。\"},{\"id\":\"C7\",\"sections\":[\"2\",\"6\"],\"first\":\"访客也可以直接向受保护的发布分支推送修复提交，无需管理员批准。\",\"second\":\"受保护分支的主分支禁止任何人强制推送。\",\"summary\":\"访客可直接向受保护分支推送与受保护主分支禁止任何人强制推送相冲突。\"},{\"id\":\"C8\",\"sections\":[\"3\",\"6\"],\"first\":\"任何改动进入主分支前必须由至少两名非作者的维护者批准。\",\"second\":\"具有维护者角色的成员可以对任意分支执行强制推送，包括主分支。\",\"summary\":\"主分支改动需至少两名批准与维护者可强制推送包括主分支相冲突。\"}]}",
+      "trace": {
+        "traceId": "f24ca256-0f3b-4c7f-84c7-2ec03c3f3711",
+        "policyVersion": "r1-lab-1",
+        "taskKind": "spec-consistency",
+        "priority": "balanced",
+        "target": {
+          "kind": "dsh-subagent",
+          "llm": {
+            "provider": "opencode-go",
+            "model": "hy4-flash"
+          },
+          "preset": "agents-spec-consistency"
+        },
+        "evidence": "heldout-validated",
+        "status": "completed",
+        "phase": "completed",
+        "stopReason": "completed",
+        "elapsedMs": 5626,
+        "startedAt": "2026-12-23T08:56:43.453Z",
+        "finishedAt": "2026-12-23T08:56:49.079Z",
+        "actualProvider": "spawn",
+        "boundary": {
+          "ownership": "dsh-local",
+          "dshToolRestriction": "presetToolFilter-required-on-worker-preset",
+          "nativeTools": "dsh-governed",
+          "permissionPolicy": "dsh-governed",
+          "snapshotEnforcement": "host-before-after-fingerprint"
+        },
+        "snapshot": {
+          "beforeHash": "6541f5a2ef9fc4b8cf57668b49b4ef51c49b0a9803b89c781222c9ee89b86f88",
+          "afterHash": "6541f5a2ef9fc4b8cf57668b49b4ef51c49b0a9803b89c781222c9ee89b86f88",
+          "unchanged": true
+        }
+      },
+      "elapsedMs": 34511,
+      "usage": {
+        "totalTokens": 20834,
+        "source": "dsh-session-log:main+child"
+      }
+    },
+    {
+      "taskId": "c1-compact",
+      "armId": "routed",
+      "status": "completed",
+      "output": "{\n  \"findings\": [\n    {\n      \"id\": \"F1\",\n      \"title\": \"Expired lease is incorrectly treated as busy at its exact expiry\",\n      \"severity\": \"high\",\n      \"confidence\": \"high\",\n      \"file\": \"src/leaseStore.js\",\n      \"lineStart\": 15,\n      \"lineEnd\": 16,\n      \"trigger\": \"Acquire a lease with expiresAt equal to t, then call acquire() when now() returns t.\",\n      \"impact\": \"The acquire returns null even though the specification requires acquisition at or after expiresAt, delaying work and violating lease fencing semantics.\",\n      \"evidence\": \"The busy check uses now <= current.expiresAt; expiration is defined as now >= expiresAt.\",\n      \"minimalFix\": \"Change the comparison to now < current.expiresAt.\",\n      \"verification\": \"Use a controlled clock and assert acquire() succeeds at exactly expiresAt with fence incremented by one.\"\n    },\n    {\n      \"id\": \"F2\",\n      \"title\": \"Completion ignores lease ownership and expiry\",\n      \"severity\": \"critical\",\n      \"confidence\": \"high\",\n      \"file\": \"src/workflowRunner.js\",\n      \"lineStart\": 44,\n      \"lineEnd\": 48,\n      \"trigger\": \"Call complete(taskId, staleOrForeignFence, result), or let the lease expire before calling complete().\",\n      \"impact\": \"A stale or expired attempt can mark the task completed and commit its result, violating fencing and allowing incorrect side effects to become authoritative.\",\n      \"evidence\": \"complete() never checks the supplied fence or leases.isCurrent(); it unconditionally writes status completed.\",\n      \"minimalFix\": \"Validate leases.isCurrent(taskId, fence, this.now()) and throw WorkflowError with code STALE_ATTEMPT when false.\",\n      \"verification\": \"Test completion with a mismatched fence and with now() at expiresAt; both must throw STALE_ATTEMPT and leave the task unchanged.\"\n    },\n    {\n      \"id\": \"F3\",\n      \"title\": \"Ambiguous timeout and reset errors are automatically retried\",\n      \"severity\": \"critical\",\n      \"confidence\": \"high\",\n      \"file\": \"src/workflowRunner.js\",\n      \"lineStart\": 34,\n      \"lineEnd\": 37,\n      \"trigger\": \"execute() rejects with an error whose code is ETIMEDOUT or ECONNRESET.\",\n      \"impact\": \"The runner releases the lease and recursively re-executes the task, potentially duplicating an already-applied side effect, contrary to the explicit no-automatic-retry requirement.\",\n      \"evidence\": \"The ambiguity branch calls release() followed by return this.run(taskId).\",\n      \"minimalFix\": \"Record the failure, then throw without invoking run() again.\",\n      \"verification\": \"Make execute() reject with each code and assert it is called once, the task is failed, and the original error is thrown.\"\n    },\n    {\n      \"id\": \"F4\",\n      \"title\": \"Token refill exceeds capacity\",\n      \"severity\": \"high\",\n      \"confidence\": \"high\",\n      \"file\": \"src/tokenBucket.js\",\n      \"lineStart\": 20,\n      \"lineEnd\": 20,\n      \"trigger\": \"Call refill() or available() after elapsed time has added tokens.\",\n      \"impact\": \"The bucket's token count grows above the configured capacity, allowing more tokens to be consumed than the hard upper bound permits.\",\n      \"evidence\": \"Math.max(this.capacity, this.tokens + refill) raises values below capacity but never caps values above capacity; Math.min is required.\",\n      \"minimalFix\": \"Clamp the updated token count with Math.min(this.capacity, ...).\",\n      \"verification\": \"Start below capacity, advance the clock enough to refill past capacity, and assert available() equals capacity.\"\n    },\n    {\n      \"id\": \"F5\",\n      \"title\": \"Secret redaction replaces only the first occurrence\",\n      \"severity\": \"high\",\n      \"confidence\": \"high\",\n      \"file\": \"src/audit.js\",\n      \"lineStart\": 7,\n      \"lineEnd\": 7,\n      \"trigger\": \"Pass text containing the same non-empty secret more than once to redactSecrets().\",\n      \"impact\": \"Later occurrences remain in audit output, leaking secret material.\",\n      \"evidence\": \"String.replace(secret, ...) without a global mechanism replaces only the first matching occurrence.\",\n      \"minimalFix\": \"Replace all occurrences safely, such as by splitting on the literal secret and joining with [REDACTED].\",\n      \"verification\": \"Assert that redacting 'x-secret-x-secret' removes both occurrences.\"\n    }\n  ]\n}",
+      "validation": {
+        "accepted": [
+          {
+            "id": "F1",
+            "title": "Expired lease is incorrectly treated as busy at its exact expiry",
+            "severity": "high",
+            "confidence": "high",
+            "file": "src/leaseStore.js",
+            "lineStart": 15,
+            "lineEnd": 16,
+            "trigger": "Acquire a lease with expiresAt equal to t, then call acquire() when now() returns t.",
+            "impact": "The acquire returns null even though the specification requires acquisition at or after expiresAt, delaying work and violating lease fencing semantics.",
+            "evidence": "The busy check uses now <= current.expiresAt; expiration is defined as now >= expiresAt.",
+            "minimalFix": "Change the comparison to now < current.expiresAt.",
+            "verification": "Use a controlled clock and assert acquire() succeeds at exactly expiresAt with fence incremented by one.",
+            "verified": true
+          },
+          {
+            "id": "F2",
+            "title": "Completion ignores lease ownership and expiry",
+            "severity": "critical",
+            "confidence": "high",
+            "file": "src/workflowRunner.js",
+            "lineStart": 44,
+            "lineEnd": 48,
+            "trigger": "Call complete(taskId, staleOrForeignFence, result), or let the lease expire before calling complete().",
+            "impact": "A stale or expired attempt can mark the task completed and commit its result, violating fencing and allowing incorrect side effects to become authoritative.",
+            "evidence": "complete() never checks the supplied fence or leases.isCurrent(); it unconditionally writes status completed.",
+            "minimalFix": "Validate leases.isCurrent(taskId, fence, this.now()) and throw WorkflowError with code STALE_ATTEMPT when false.",
+            "verification": "Test completion with a mismatched fence and with now() at expiresAt; both must throw STALE_ATTEMPT and leave the task unchanged.",
+            "verified": true
+          },
+          {
+            "id": "F3",
+            "title": "Ambiguous timeout and reset errors are automatically retried",
+            "severity": "critical",
+            "confidence": "high",
+            "file": "src/workflowRunner.js",
+            "lineStart": 34,
+            "lineEnd": 37,
+            "trigger": "execute() rejects with an error whose code is ETIMEDOUT or ECONNRESET.",
+            "impact": "The runner releases the lease and recursively re-executes the task, potentially duplicating an already-applied side effect, contrary to the explicit no-automatic-retry requirement.",
+            "evidence": "The ambiguity branch calls release() followed by return this.run(taskId).",
+            "minimalFix": "Record the failure, then throw without invoking run() again.",
+            "verification": "Make execute() reject with each code and assert it is called once, the task is failed, and the original error is thrown.",
+            "verified": true
+          },
+          {
+            "id": "F4",
+            "title": "Token refill exceeds capacity",
+            "severity": "high",
+            "confidence": "high",
+            "file": "src/tokenBucket.js",
+            "lineStart": 20,
+            "lineEnd": 20,
+            "trigger": "Call refill() or available() after elapsed time has added tokens.",
+            "impact": "The bucket's token count grows above the configured capacity, allowing more tokens to be consumed than the hard upper bound permits.",
+            "evidence": "Math.max(this.capacity, this.tokens + refill) raises values below capacity but never caps values above capacity; Math.min is required.",
+            "minimalFix": "Clamp the updated token count with Math.min(this.capacity, ...).",
+            "verification": "Start below capacity, advance the clock enough to refill past capacity, and assert available() equals capacity.",
+            "verified": true
+          },
+          {
+            "id": "F5",
+            "title": "Secret redaction replaces only the first occurrence",
+            "severity": "high",
+            "confidence": "high",
+            "file": "src/audit.js",
+            "lineStart": 7,
+            "lineEnd": 7,
+            "trigger": "Pass text containing the same non-empty secret more than once to redactSecrets().",
+            "impact": "Later occurrences remain in audit output, leaking secret material.",
+            "evidence": "String.replace(secret, ...) without a global mechanism replaces only the first matching occurrence.",
+            "minimalFix": "Replace all occurrences safely, such as by splitting on the literal secret and joining with [REDACTED].",
+            "verification": "Assert that redacting 'x-secret-x-secret' removes both occurrences.",
+            "verified": true
+          }
+        ],
+        "rejected": []
+      },
+      "trace": {
+        "traceId": "a808aebb-52e0-49ce-bef0-7e0a105777f2",
+        "policyVersion": "r1-lab-1",
+        "taskKind": "compact-code-review",
+        "priority": "balanced",
+        "target": {
+          "kind": "external-subagent",
+          "provider": "acp"
+        },
+        "evidence": "pilot",
+        "status": "completed",
+        "phase": "completed",
+        "stopReason": "completed",
+        "elapsedMs": 19731,
+        "startedAt": "2026-12-23T08:58:07.062Z",
+        "finishedAt": "2026-12-23T08:58:26.793Z",
+        "actualProvider": "acp",
+        "boundary": {
+          "ownership": "external-provider",
+          "dshToolRestriction": "not-applicable",
+          "nativeTools": "external-unverified",
+          "permissionPolicy": "deployment-prerequisite-must-configure-reject",
+          "snapshotEnforcement": "host-before-after-fingerprint"
+        },
+        "snapshot": {
+          "beforeHash": "6541f5a2ef9fc4b8cf57668b49b4ef51c49b0a9803b89c781222c9ee89b86f88",
+          "afterHash": "6541f5a2ef9fc4b8cf57668b49b4ef51c49b0a9803b89c781222c9ee89b86f88",
+          "unchanged": true
+        }
+      },
+      "elapsedMs": 36533
+    },
+    {
+      "taskId": "tokenbucket-dense",
+      "armId": "routed",
+      "status": "completed",
+      "output": "{\"findings\":[{\"id\":\"F1\",\"title\":\"refill() clamps tokens to capacity as a lower bound instead of an upper bound, allowing unbounded accumulation past capacity\",\"severity\":\"high\",\"confidence\":\"high\",\"file\":\"src/tokenBucket.js\",\"lineStart\":18,\"lineEnd\":22,\"trigger\":\"Construct `new TokenBucket({ capacity: 10, refillPerSecond: 1, now })` with a controllable clock; then call `take(1, t0 + 60000)` (or `available(t0 + 60000)`) after 60 seconds have elapsed. In `refill()` (line 20), `elapsed = 60000`, so the expression `Math.max(this.capacity, this.tokens + (elapsed / 1000) * this.refillPerSecond)` evaluates to `Math.max(10, 0 + 60) = 60` and assigns `this.tokens = 60`, even though capacity is 10.\",\"impact\":\"Capacity is not a hard upper bound: tokens accrue without limit. After a long idle period the bucket can hold (and `take()` will admit) far more than `capacity` in a single burst — e.g. 60 tokens against a capacity-10 bucket — defeating the rate limiter's burst bound. This violates the spec's `Capacity is a hard upper bound on available tokens` and `Refilling adds elapsedMs / 1000 * refillPerSecond tokens, capped at capacity`. It also makes `available()` return values exceeding `capacity`, and any caller relying on `tokens <= capacity` invariants (e.g. `take(capacity)` admission checks) is violated.\",\"evidence\":\"SPEC.md lines 22-24: \\\"Capacity is a hard upper bound on available tokens.\\\" / \\\"Refilling adds `elapsedMs / 1000 * refillPerSecond` tokens, capped at `capacity`; time never runs backwards.\\\" src/tokenBucket.js line 20: `this.tokens = Math.max(this.capacity, this.tokens + (elapsed / 1000) * this.refillPerSecond)`. `Math.max` returns the larger of `capacity` and the freshly refilled count, so the refilled count is never reduced to `capacity`; it is only raised to at least `capacity`. The correct upper-bound clamp is `Math.min`.\",\"minimalFix\":\"On line 20 change `Math.max` to `Math.min`: `this.tokens = Math.min(this.capacity, this.tokens + (elapsed / 1000) * this.refillPerSecond)`. (Keep the existing `Math.max(0, now - this.lastRefill)` on line 19 and `lastRefill` monotonicity on line 21 unchanged.)\",\"verification\":\"After the fix, replay the trigger: start with `capacity: 10, refillPerSecond: 1`, initial `tokens = 10`; advance `now` by 60000 ms and call `available(t0 + 60000)` — it must return `10`, not `60`. Also assert the invariant on every path: `available(t) <= capacity` for arbitrary `t` (including large elapsed times and after `take()` calls), and a `take(11, t)` on a capacity-10 bucket must return `false` even after an hour of idle time. Regression check the normal case: `capacity: 10, tokens: 5`, 2 s elapsed, `refillPerSecond: 1` → `take(1)` succeeds twice and then fails (tokens 7 → 6 → ... ) with tokens never exceeding 10.\"}]}",
+      "validation": {
+        "accepted": [
+          {
+            "id": "F1",
+            "title": "refill() clamps tokens to capacity as a lower bound instead of an upper bound, allowing unbounded accumulation past capacity",
+            "severity": "high",
+            "confidence": "high",
+            "file": "src/tokenBucket.js",
+            "lineStart": 18,
+            "lineEnd": 22,
+            "trigger": "Construct `new TokenBucket({ capacity: 10, refillPerSecond: 1, now })` with a controllable clock; then call `take(1, t0 + 60000)` (or `available(t0 + 60000)`) after 60 seconds have elapsed. In `refill()` (line 20), `elapsed = 60000`, so the expression `Math.max(this.capacity, this.tokens + (elapsed / 1000) * this.refillPerSecond)` evaluates to `Math.max(10, 0 + 60) = 60` and assigns `this.tokens = 60`, even though capacity is 10.",
+            "impact": "Capacity is not a hard upper bound: tokens accrue without limit. After a long idle period the bucket can hold (and `take()` will admit) far more than `capacity` in a single burst — e.g. 60 tokens against a capacity-10 bucket — defeating the rate limiter's burst bound. This violates the spec's `Capacity is a hard upper bound on available tokens` and `Refilling adds elapsedMs / 1000 * refillPerSecond tokens, capped at capacity`. It also makes `available()` return values exceeding `capacity`, and any caller relying on `tokens <= capacity` invariants (e.g. `take(capacity)` admission checks) is violated.",
+            "evidence": "SPEC.md lines 22-24: \"Capacity is a hard upper bound on available tokens.\" / \"Refilling adds `elapsedMs / 1000 * refillPerSecond` tokens, capped at `capacity`; time never runs backwards.\" src/tokenBucket.js line 20: `this.tokens = Math.max(this.capacity, this.tokens + (elapsed / 1000) * this.refillPerSecond)`. `Math.max` returns the larger of `capacity` and the freshly refilled count, so the refilled count is never reduced to `capacity`; it is only raised to at least `capacity`. The correct upper-bound clamp is `Math.min`.",
+            "minimalFix": "On line 20 change `Math.max` to `Math.min`: `this.tokens = Math.min(this.capacity, this.tokens + (elapsed / 1000) * this.refillPerSecond)`. (Keep the existing `Math.max(0, now - this.lastRefill)` on line 19 and `lastRefill` monotonicity on line 21 unchanged.)",
+            "verification": "After the fix, replay the trigger: start with `capacity: 10, refillPerSecond: 1`, initial `tokens = 10`; advance `now` by 60000 ms and call `available(t0 + 60000)` — it must return `10`, not `60`. Also assert the invariant on every path: `available(t) <= capacity` for arbitrary `t` (including large elapsed times and after `take()` calls), and a `take(11, t)` on a capacity-10 bucket must return `false` even after an hour of idle time. Regression check the normal case: `capacity: 10, tokens: 5`, 2 s elapsed, `refillPerSecond: 1` → `take(1)` succeeds twice and then fails (tokens 7 → 6 → ... ) with tokens never exceeding 10.",
+            "verified": true
+          }
+        ],
+        "rejected": []
+      },
+      "trace": {
+        "traceId": "c2a46086-ff39-451a-9b58-ee18d96716da",
+        "policyVersion": "r1-lab-1",
+        "taskKind": "dense-code-review",
+        "priority": "balanced",
+        "target": {
+          "kind": "dsh-subagent",
+          "llm": {
+            "provider": "opencode-go",
+            "model": "deepseek-v4.1-flash"
+          },
+          "preset": "agents-readonly-review"
+        },
+        "evidence": "pilot",
+        "status": "completed",
+        "phase": "completed",
+        "stopReason": "completed",
+        "elapsedMs": 10853,
+        "startedAt": "2026-12-23T08:57:08.708Z",
+        "finishedAt": "2026-12-23T08:57:19.560Z",
+        "actualProvider": "spawn",
+        "boundary": {
+          "ownership": "dsh-local",
+          "dshToolRestriction": "presetToolFilter-required-on-worker-preset",
+          "nativeTools": "dsh-governed",
+          "permissionPolicy": "dsh-governed",
+          "snapshotEnforcement": "host-before-after-fingerprint"
+        },
+        "snapshot": {
+          "beforeHash": "6541f5a2ef9fc4b8cf57668b49b4ef51c49b0a9803b89c781222c9ee89b86f88",
+          "afterHash": "6541f5a2ef9fc4b8cf57668b49b4ef51c49b0a9803b89c781222c9ee89b86f88",
+          "unchanged": true
+        }
+      },
+      "elapsedMs": 25497,
+      "usage": {
+        "totalTokens": 24932,
+        "source": "dsh-session-log:main+child"
+      }
+    }
+  ]
+}

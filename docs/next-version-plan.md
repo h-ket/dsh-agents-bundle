@@ -47,4 +47,5 @@
 - 本地发布提交 `fec6d63` 与 annotated tag `v0.2.0-alpha.1` 形成，发布分支已同步到远端跟踪引用；
 - 从发布 tag 切出干净的 `r1/alpha-2` 开发分支，版本号尚未提前修改；
 - 本文冻结下一阶段的工作顺序与验证口径；
-- **WP1 的首个离线切片已落地**：`scripts/r1-evaluate.mjs` + `docs/design/r1-evaluation-protocol.md` + 评测协议测试（`r1/alpha-2` 当前全仓 **160/160** 测试通过）。支持任务包/运行记录校验、findings/conflicts/manual 评分、status/missing/失败记录、paired 质量/耗时/token/cost 对比、usage 来源声明与不可插补声明；`npm run eval:r1 -- ...`（或 `node scripts/r1-evaluate.mjs ...`）可离线校验/汇总。真实模型运行驱动器、真实/留出任务包与真实运行记录仍待下一步；该工具不替代真实调用。
+- **WP1 的首个离线切片已落地**：`scripts/r1-evaluate.mjs` + `docs/design/r1-evaluation-protocol.md` + 评测协议测试。支持任务包/运行记录校验、findings/conflicts/manual 评分、status/missing/失败记录、paired 质量/耗时/token/cost 对比、usage 来源声明与不可插补声明；`npm run eval:r1 -- ...`（或 `node scripts/r1-evaluate.mjs ...`）可离线校验/汇总。
+- **真实运行证据采集已接线**：`scripts/r1-collect-runs.mjs` 从隔离 DSH 会话提取 `execute_readonly_route` 的运行记录并验证协议；在修正防护后重跑三条既有合成真实模型 smoke（spec Hy、compact 外部 DevEco、dense 本地 DeepSeek），见 [执行记录 R1 iteration 2](execution-record-r1-iteration2.md) 与 [脱敏证据目录](evidence/r1-alpha1-post-hardening/README.md)。当前 `r1/alpha-2` 全仓 **163/163** 测试通过；真实 smoke 暴露并修复了 `trace.startedAt` 相对计时误作墙钟时间戳的问题。三条运行只有 routed candidate，无固定 baseline、独立新留出或真实用户任务，且外部 compact 用量未知；这些工具与原结果不替代真实对照，不进入 R2。

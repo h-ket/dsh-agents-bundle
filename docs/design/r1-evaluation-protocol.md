@@ -103,3 +103,21 @@ node scripts/r1-evaluate.mjs report --pack path/to/pack.json \
 - 真实运行驱动器（尚待接入）负责隔离 `DSH_HOME`/一次性 profile、禁用凭据输出、收集输出与 validation/trace，并写入本协议 runs；它可以按任务包逐 task 映射为固定基线或 routed candidate。
 - WP3 的可观测性目标是把 `usage.totalTokens` 与成本来源接到可信采集器；在接入前报告保留 `null`/缺失，不用估算填充。
 - WP2 的外部权限/快照问题不会因本评测器而关闭；报告仅统计 trace 中 `externalBoundaryUnverified` 和 `snapshotChanged`，不把它当作安全证明。
+
+## 会话采集适配器 `scripts/r1-collect-runs.mjs`
+
+`r1-evaluate` 的输入是运行记录；真实 DSH 运行到运行记录之间由采集器完成，避免手抄输出/validation/usage：
+
+```sh
+node scripts/r1-collect-runs.mjs collect --pack <pack.json> \
+  --sessions <isolated-dsh-home>/sessions --arm <armId> \
+  [--timing <timing.json>] [--prompt-var name=value]... --out <runs.json>
+```
+
+- 递归读取会话目录中的 `.zstd` DSH v4 JSONL，按 `tool/call`/`tool/result`（`execute_readonly_route`）配对；工具参数必须与任务包的 `taskKind`、`priority` 和（trim 后）prompt 精确匹配。`promptFile`/inline 里的 `${name}` 可由 `--prompt-var name=value` 替换（例如隔离快照根），不把本机绝对路径写进任务包。
+- 对每个任务取最新（会话文件 mtime 排序）的一条匹配记录，报告中给出 `duplicates`、`unmatchedCalls`、`unparseableResults` 计数；未匹配的调用不会伪造为任务运行。只用最新记录意味着旧失败/重试不进入本次运行；若要审计全部运行，需使用新的目录/独立采集。
+- 映射：`executed === true` 且 `output` 为字符串 → `completed`，保留 `validation.accepted/rejected`（若结构完整）和 `output`；`trace.status/phase` 为 refused/aborted → 对应状态；其他为 `failed` 并保留错误 code/message。无法解析的 tool result 记为 `failed` / `TOOL_RESULT_UNPARSEABLE`。
+- `trace` 只保留白名单字段（traceId、业务层级 target/snapshot/boundary/时间戳/elapsed、status/phase/stopReason/error 等），移除 `cwd`、`childId`、内部 `usageNote`；采集器不复制原始会话文件到证据输出。
+- usage 只在**本地 DSH spawn** 且能同时读到该主会话与子会话（按 `childId` 对应目录）的 assistant usage 时写入 `{totalTokens, source: "dsh-session-log:main+child"}`。外部 ACP 或缺失子会话时**留空**，不把主循环 token 当成整次运行用量。
+- `--timing <timing.json>` 是可选的 `{ [taskId]: elapsedMs }` 外层墙钟耗时映射（由运行驱动测量，包含主循环开销）；采集器不会自行猜测耗时。真实运行驱动仍负责隔离 profile、凭据和临时文件清理。
+- 采集前/后应删除临时 `DSH_HOME`；采集器按协议校验输出（未知 arm、坏字段等直接失败）。采集器不是脱敏器：输出/`validation` 含模型原文，只应用于受控/合成任务并人工检查后提交。

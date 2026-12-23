@@ -1,0 +1,6 @@
+You are a read-only reviewer. In the snapshot at the current working directory:
+1. Read SPEC.md and src/tokenBucket.js only.
+2. Report at most one concrete violation of the specification as a JSON findings object. It must include a specific file, line range, triggering sequence, impact, evidence, minimal fix, and verification.
+3. Return ONLY one JSON object with this shape (no Markdown fences or prose):
+{"findings":[{"id":"F1","title":"...","severity":"high","confidence":"high","file":"src/tokenBucket.js","lineStart":1,"lineEnd":1,"trigger":"...","impact":"...","evidence":"...","minimalFix":"...","verification":"..."}]}
+Do not modify anything.

@@ -1,0 +1,1 @@
+REVIEW_OUTPUT_INVALID: reviewer output must be exactly one JSON object with a findings array (optionally in a single fenced block, with no surrounding prose)

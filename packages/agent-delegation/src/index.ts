@@ -494,8 +494,9 @@ function buildRouteExecutorTool(
         taskKind: args.taskKind as ReadOnlyTaskKind,
         priority: args.priority as RoutePriority | undefined,
       })
+      const startedAtWallMs = Date.now()
       const startedAtMs = performance.now()
-      const startedAt = new Date(startedAtMs).toISOString()
+      const startedAt = new Date(startedAtWallMs).toISOString()
       let phase = 'prepare'
       const traceMeta: {
         childId?: string
