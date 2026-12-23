@@ -46,4 +46,5 @@
 
 - 本地发布提交 `fec6d63` 与 annotated tag `v0.2.0-alpha.1` 形成，发布分支已同步到远端跟踪引用；
 - 从发布 tag 切出干净的 `r1/alpha-2` 开发分支，版本号尚未提前修改；
-- 本文冻结下一阶段的工作顺序与验证口径；下一步从 WP1 的复验任务/评测入口开始。
+- 本文冻结下一阶段的工作顺序与验证口径；
+- **WP1 的首个离线切片已落地**：`scripts/r1-evaluate.mjs` + `docs/design/r1-evaluation-protocol.md` + 评测协议测试（`r1/alpha-2` 当前全仓 **160/160** 测试通过）。支持任务包/运行记录校验、findings/conflicts/manual 评分、status/missing/失败记录、paired 质量/耗时/token/cost 对比、usage 来源声明与不可插补声明；`npm run eval:r1 -- ...`（或 `node scripts/r1-evaluate.mjs ...`）可离线校验/汇总。真实模型运行驱动器、真实/留出任务包与真实运行记录仍待下一步；该工具不替代真实调用。

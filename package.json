@@ -14,7 +14,8 @@
     "stage:local": "node scripts/workspace.mjs build && node scripts/stage-local-bundle.mjs",
     "smoke:deveco": "node scripts/smoke-deveco.mjs",
     "smoke:capabilities": "node scripts/smoke-capabilities.mjs",
-    "compat:probe": "node scripts/compat-probe.mjs"
+    "compat:probe": "node scripts/compat-probe.mjs",
+    "eval:r1": "node scripts/r1-evaluate.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

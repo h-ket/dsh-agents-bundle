@@ -13,6 +13,7 @@
 5. [执行记录：R1 第一迭代](execution-record-r1-iteration1.md) — 两个真实只读 Agent Preset、`ctx.tools.restrict` 工具边界、薄执行器、155/155 测试、隔离真实模型 smoke 与仍未满足的真实需求/稳定收益门槛。
 6. [多模型审查](multi-model-review.md) — 七审记录及其后的处置记录；Q1–Q15 修复/降级披露状态、验证证据与仍存限制以处置记录为准。
 7. [下一阶段开发准备](next-version-plan.md) — `0.2.0-alpha.2` 候选工作包：加固后真实模型复验、残余安全边界、可观测性与门禁。
+8. [R1 评测协议与离线对比入口](design/r1-evaluation-protocol.md) — 任务包/运行记录格式、findings/conflicts 评分、paired 对比与不插补口径（`scripts/r1-evaluate.mjs`，离线测试；真实运行驱动待接）。
 
 规范优先级：**方向 > 路线图/设计 > 历史文档**。代码和测试说明“现在实现了什么”；新方向文档说明“接下来为什么做、先做什么、何时不做”。二者不得混写。
 
