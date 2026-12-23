@@ -126,10 +126,11 @@ pnpm run verify
 node scripts/workspace.mjs verify
 ```
 
-`verify` 会先运行 DSH/SDK 兼容探针，再构建所有 TypeScript 包并运行测试。另有常驻能力冒烟：
+`verify` 会先运行项目元数据一致性门禁（12 个 manifest 的版本/engines/DSH 钉版）与 DSH/SDK 兼容探针，再构建所有 TypeScript 包并运行测试。另有常驻能力冒烟：
 
 ```sh
 node scripts/compat-probe.mjs       # DSH 0.3.0-rc.4 契约、SDK 版本、scoped restrict/subagent/preset/persona/tool-fs 源码特征（未装 runtime 时明确未核验）
+node scripts/project-metadata.mjs   # 根 + 11 workspace 包的 version/engines 与 pnpm release-age 例外一致性检查
 node scripts/r1-evaluate.mjs       # R1 评测协议校验 / 离线对比（validate 或 report；详见 docs/design/r1-evaluation-protocol.md）
 node scripts/r1-collect-runs.mjs   # 从隔离 DSH 会话日志采集 execute_readonly_route 运行记录（collect；用法见 docs/design/r1-evaluation-protocol.md）
 node scripts/smoke-capabilities.mjs # M5：mock ACP Agent + 真桥 + 真 SDK 的会话/图片/断连重连链路
@@ -145,9 +146,9 @@ node scripts/smoke-capabilities.mjs # M5：mock ACP Agent + 真桥 + 真 SDK 的
 - `dsh-agent-catalog`：自定义配置、包默认种入/恢复/重置、ACP/可注入运行时工厂的 backend、provider 路由、owner-only RPC、configEditor 保存/删除/并发写不丢失、元数据刷新、probe 超时/取消、`storageDomain` 会话绑定与指令 ID 校验、过期绑定清理/缺失告警、图片读取、只读 skills/Goal 桥（scope/cwd/host、`modelInvocable`、`excludedSkills`、`usable()` 主机亲和、`goal_get`）、`secretEnv` 凭据引用校验与逐次解析、桥懒启动/缓存/释放/销毁生命周期。
 - `dsh-agent-deveco`：DevEco 默认定义贡献及通过 catalog 激活四个 provider 路由，不启动真实 CLI。
 - `dsh-agent-mode`：客户端 bundle 语法、slot/settings 注册、catalog 派生逻辑、catalog store、草稿保留、环境变量/shell/工具桥表单、locale 键 parity、错误映射和 face 服务委托。
-- `dsh-agents-bundle`：bundle 清单、patch、发布组合（`core` / `agent-deveco` 子 bundle）与开发 split 模式。
+- `dsh-agents-bundle`：bundle 清单、patch、发布组合（`core` / `agent-deveco` 子 bundle）、开发 split 模式、项目元数据门禁与 staged 依赖闭包校验。
 
-当前开发分支 `r1/alpha-2`：**164 个测试通过**（发布基线 `0.2.0-alpha.1` 为 155；新增 5 个 R1 评测协议测试、3 个会话采集器测试与 1 个直接基线采集测试）。另运行 1 个兼容探针与常驻能力冒烟脚本；完整数字以 `node scripts/workspace.mjs verify` 为准。七审 Q1–Q15 的修复与仍存限制见 `docs/multi-model-review.md` 的七审处置记录。
+当前开发分支 `r1/alpha-2`：**169 个测试通过**（发布基线 `0.2.0-alpha.1` 为 155；新增 R1 评测/采集/元数据/依赖闭包/外部权限前提等回归）。另运行 metadata 门禁、1 个兼容探针与常驻能力冒烟脚本；完整数字以 `node scripts/workspace.mjs verify` 为准。七审 Q1–Q15 与八审 P0 的修复和仍存限制见 `docs/multi-model-review.md` 七审处置记录与 `docs/execution-record-review-p0.md`。
 
 ## 本地安装到 DSH
 

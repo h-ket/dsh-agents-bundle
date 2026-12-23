@@ -28,6 +28,7 @@ DevEco Code CLI 只在实际使用 DevEco Agent 时启动，需要本机已安�
   - `delegate_review`：有界只读外部审查，要求 `snapshotRoot`/`allowedPaths`、外部 one-shot provider；对 findings 严格 JSON、字段长度、路径与行号做宿主校验，并比较前后快照指纹。
   - `choose_workflow_route`（`enableRouteAdvisor: true`）：只给只读路由建议，不执行。
   - `execute_readonly_route`（`enableReadonlyExecution: true`）：执行一个只读任务。本地目标必须使用 DSH continuable provider 且支持 `agentPreset`/`agentOptions`，并挂 `agents-readonly-review`（仅 `read/glob/grep`）或 `agents-spec-consistency`（无工具），由 `ctx.tools.restrict` 按预设限制继承工具；外部目标必须是外部 one-shot provider，必须配置快照；代码审查类返回严格 JSON findings 的宿主校验结果。
+  - 外部 ACP 执行前必须显式配置 `acknowledgeExternalPermissionPrerequisite: true`，承认外部 provider 必须设为原生 `permission: reject` 且使用一次性只读快照；未确认时 `delegate_review` 与外部路线在激活前以 `DELEGATION_EXTERNAL_PERMISSION_UNACKNOWLEDGED` 拒绝。该确认只是部署声明，不是插件已验证或强制权限；trace 同时记录 `permissionPolicy` 与 `permissionAcknowledgement`。
   - 轨迹包含 `traceId`、childId/cwd、前后快照 hash、状态、阶段、耗时、输出长度/stopReason；失败、拒绝和中止也有统一形状（中止附在错误对象上），不提供独立持久 trace 存储，usage 目前为未暴露（`null`）。
   - 执行器有界：`timeoutMs` 默认 300,000、最大 1,200,000 ms；prompt 最大 65,536 字符；`maxConcurrentExecutions` 默认 2、最大 16；出站高置信度密钥模式会被拒绝，诊断文本会脱敏。
 

@@ -22,12 +22,12 @@
   },
   "license": "MIT",
   "engines": {
-    "dsh": ">=0.3.0-rc.4 <0.4.0-0"
+    "dsh": ">=0.3.0-rc.4 <0.4.0-0",
+    "node": ">=24.0.0"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.15.0",
-    "dsh-agent-runtime": "workspace:*",
-    "zod": "^4.6.6"
+    "dsh-agent-runtime": "workspace:*"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.1"

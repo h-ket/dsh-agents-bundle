@@ -104,7 +104,10 @@ function harness(config, options = {}) {
       return name === 'subagents' ? subagents : undefined
     },
   }
-  apply(ctx, config)
+  const effectiveConfig = config.snapshotRoot === undefined
+    ? config
+    : { acknowledgeExternalPermissionPrerequisite: true, ...config }
+  apply(ctx, effectiveConfig)
   return { ctx, registered, disposers, calls, tool: registered[0] }
 }
 
@@ -138,6 +141,27 @@ test('plugin is inert without snapshotRoot and registers a configured read-only 
     assert.equal(typeof enabled.disposers[0], 'function')
     enabled.disposers[0]()
     assert.equal(enabled.registered.length, 0)
+  })
+})
+
+test('delegate_review refuses external activation until the permission prerequisite is acknowledged', async () => {
+  await withSnapshot(async (root) => {
+    const unacknowledged = harness({
+      snapshotRoot: root,
+      allowedPaths: ['src'],
+      acknowledgeExternalPermissionPrerequisite: false,
+    })
+    await assert.rejects(
+      unacknowledged.tool.execute({ focus: 'Review src/A.ets for correctness.' }, exec()),
+      (error) => error.code === 'DELEGATION_EXTERNAL_PERMISSION_UNACKNOWLEDGED'
+        && /permission/.test(error.message),
+    )
+    assert.equal(unacknowledged.calls.length, 0)
+
+    const acknowledged = harness({ snapshotRoot: root, allowedPaths: ['src'] })
+    const result = await acknowledged.tool.execute({ focus: 'Review src/A.ets for correctness.' }, exec())
+    assert.equal(result.kind, 'verified-review')
+    assert.equal(acknowledged.calls.length, 1)
   })
 })
 
@@ -378,9 +402,18 @@ test('config and scope validation fail closed', async () => {
     assert.throws(() => resolveDelegationConfig({ snapshotRoot: '' }), /snapshotRoot/)
     assert.throws(() => resolveDelegationConfig({ snapshotRoot: root, allowedPaths: [] }), /allowedPaths/)
     assert.throws(() => resolveDelegationConfig({ snapshotRoot: root, maxFindings: 0 }), /maxFindings/)
-  assert.throws(() => resolveDelegationConfig({ snapshotRoot: root, toolName: 'bad name' }), /toolName/)
+    assert.throws(() => resolveDelegationConfig({ snapshotRoot: root, toolName: 'bad name' }), /toolName/)
     assert.throws(() => resolveDelegationConfig({ snapshotRoot: root, timeoutMs: 1_200_001 }), /timeoutMs/)
     assert.throws(() => resolveDelegationConfig({ snapshotRoot: root, maxConcurrentExecutions: 0 }), /maxConcurrentExecutions/)
+    assert.throws(
+      () => resolveDelegationConfig({ snapshotRoot: root, acknowledgeExternalPermissionPrerequisite: 'yes' }),
+      /acknowledgeExternalPermissionPrerequisite/,
+    )
+    assert.equal(resolveDelegationConfig({ snapshotRoot: root }).externalPermissionAcknowledged, false)
+    assert.equal(
+      resolveDelegationConfig({ snapshotRoot: root, acknowledgeExternalPermissionPrerequisite: true }).externalPermissionAcknowledged,
+      true,
+    )
     assert.throws(() => createReviewScope(root, ['../']), /escapes the snapshot root/)
     assert.throws(() => createReviewScope(root, ['C:\\outside']), /must be relative/)
     assert.throws(() => createReviewScope(root, ['missing']), /does not exist/)

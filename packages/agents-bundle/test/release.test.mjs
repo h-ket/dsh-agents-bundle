@@ -13,15 +13,21 @@ import {
 } from 'node:fs'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { stageLocalBundles, validateReleaseBundle } from '../../../scripts/stage-local-bundle.mjs'
+import {
+  stageLocalBundles,
+  validateReleaseBundle,
+  validateStagedRuntimeDependencies,
+} from '../../../scripts/stage-local-bundle.mjs'
 import {
   digestPath,
   verifyPackageBuildManifest,
   writePackageBuildManifest,
 } from '../../../scripts/build-manifest.mjs'
+import { loadProjectMetadata } from '../../../scripts/project-metadata.mjs'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const distRoot = join(root, 'dist')
+const project = loadProjectMetadata(root)
 
 function withOutputDirectory(prefix, run) {
   mkdirSync(distRoot, { recursive: true })
@@ -53,7 +59,7 @@ test('release staging composes one bundle with explicit sub-bundle boundaries', 
 
     const index = JSON.parse(readFileSync(join(bundleDir, 'subbundles.json'), 'utf8'))
     assert.deepEqual(index.subBundles.map((entry) => entry.id), ['core', 'agent-deveco'])
-  assert.equal(index.subBundles[0].version, '0.2.0-alpha.1')
+    assert.equal(index.subBundles[0].version, project.version)
     assert.deepEqual(index.subBundles[1].packages, ['dsh-agent-deveco'])
     const coreSubBundle = JSON.parse(readFileSync(join(bundleDir, 'subbundles', 'core', 'bundle.json'), 'utf8'))
     assert.equal(coreSubBundle.id, 'core')
@@ -79,12 +85,20 @@ test('release staging composes one bundle with explicit sub-bundle boundaries', 
     assert.ok(existsSync(join(bundleDir, 'node_modules', 'dsh-agent-catalog', 'package.json')))
     assert.equal(existsSync(join(bundleDir, 'node_modules', 'dsh-agent-deveco-bundle')), false)
     assert.ok(existsSync(join(bundleDir, 'node_modules', '@agentclientprotocol', 'sdk')))
+    const installedAcp = JSON.parse(readFileSync(join(bundleDir, 'node_modules', 'dsh-runtime-acp', 'package.json'), 'utf8'))
+    assert.equal(installedAcp.dependencies.zod, undefined)
+    assert.ok(existsSync(join(bundleDir, 'node_modules', '@agentclientprotocol', 'sdk', 'node_modules', 'zod', 'package.json')))
+    const runtimePackages = [
+      'dsh-agent-runtime', 'dsh-agent-tool-bridge', 'dsh-runtime-acp', 'dsh-runtime-llm',
+      'dsh-agent-delegation', 'dsh-agent-catalog', 'dsh-agent-mode', 'dsh-agent-deveco',
+    ]
+    assert.ok(validateStagedRuntimeDependencies(bundleDir, runtimePackages).packagesChecked > runtimePackages.length)
 
     const locale = JSON.parse(readFileSync(join(bundleDir, 'locale', 'en.json'), 'utf8'))
     assert.match(locale.meta.description, /DevEco Code/)
     const bundledReadme = readFileSync(join(bundleDir, 'README.md'), 'utf8')
     assert.match(bundledReadme, /subbundles\.json/)
-    assert.match(bundledReadme, /0\.2\.0-alpha\.1/)
+    assert.match(bundledReadme, new RegExp(project.version.replaceAll('.', '\\.')))
     assert.match(bundledReadme, /实验性 alpha|experimental alpha/i)
     assert.match(bundledReadme, /dsh-agent-delegation/)
     assert.doesNotMatch(bundledReadme, /密钥环境变量、图标和自定义 shell 类型尚未提供/)
@@ -156,6 +170,34 @@ test('build manifests detect content changes even when mtime is preserved', () =
     assert.throws(
       () => verifyPackageBuildManifest(packageDir, { inputs: ['src'], outputs: ['dist'] }),
       /inputs changed since last build/,
+    )
+  })
+})
+
+test('staged dependency closure rejects missing declared dependencies and required external peers', () => {
+  const runtimePackages = [
+    'dsh-agent-runtime', 'dsh-agent-tool-bridge', 'dsh-runtime-acp', 'dsh-runtime-llm',
+    'dsh-agent-delegation', 'dsh-agent-catalog', 'dsh-agent-mode', 'dsh-agent-deveco',
+  ]
+  withOutputDirectory('.stage-closure-test-', (outRoot) => {
+    const result = stageLocalBundles({ mode: 'release', outRoot })
+    const bundleDir = result.outputs[0]
+    const catalogPath = join(bundleDir, 'node_modules', 'dsh-agent-catalog', 'package.json')
+    const original = readFileSync(catalogPath, 'utf8')
+    const tampered = JSON.parse(original)
+    tampered.dependencies['not-staged-dependency'] = '^1.0.0'
+    writeFileSync(catalogPath, JSON.stringify(tampered))
+    assert.throws(
+      () => validateStagedRuntimeDependencies(bundleDir, runtimePackages),
+      /dsh-agent-catalog requires not-staged-dependency/,
+    )
+    writeFileSync(catalogPath, original)
+
+    const zodDir = join(bundleDir, 'node_modules', '@agentclientprotocol', 'sdk', 'node_modules', 'zod')
+    rmSync(zodDir, { recursive: true, force: true })
+    assert.throws(
+      () => validateStagedRuntimeDependencies(bundleDir, runtimePackages),
+      /@agentclientprotocol\/sdk requires zod/,
     )
   })
 })

@@ -93,7 +93,10 @@ function harness(config, options = {}) {
     },
     get(name) { return name === 'subagents' ? subagents : undefined },
   }
-  apply(ctx, config)
+  const effectiveConfig = config.snapshotRoot === undefined
+    ? config
+    : { acknowledgeExternalPermissionPrerequisite: true, ...config }
+  apply(ctx, effectiveConfig)
   return {
     tool: registered.find((entry) => entry.name === 'execute_readonly_route'),
     registered,
@@ -190,6 +193,7 @@ test('compact code review routes to configured external ACP, validates findings 
     assert.equal(value.trace.actualProvider, 'acp')
     assert.equal(value.trace.boundary.ownership, 'external-provider')
     assert.equal(value.trace.boundary.permissionPolicy, 'deployment-prerequisite-must-configure-reject')
+    assert.equal(value.trace.boundary.permissionAcknowledgement, 'operator-acknowledged-not-verified')
     assert.equal(value.route.target.kind, 'external-subagent')
     assert.deepEqual(value.validation, { accepted: [], rejected: [] })
     assert.ok(value.notice.includes('Candidate only'))
@@ -200,6 +204,36 @@ test('compact code review routes to configured external ACP, validates findings 
     assert.equal(spec.agentOptions, undefined)
     assert.equal(spec.cwd, realpathSync.native(root))
     assert.equal(h.disposed(), 1)
+  })
+})
+
+test('external ACP routes refuse before activation until the permission prerequisite is acknowledged', async () => {
+  await withSnapshot(async (root) => {
+    const h = harness({
+      snapshotRoot: root,
+      allowedPaths: ['src'],
+      enableReadonlyExecution: true,
+      acknowledgeExternalPermissionPrerequisite: false,
+    })
+    const refused = await h.tool.execute({
+      taskKind: 'compact-code-review',
+      prompt: 'Audit src/task.js against the supplied specification.',
+    }, exec())
+    assert.equal(refused.executed, false)
+    assert.equal(refused.error.code, 'DELEGATION_EXTERNAL_PERMISSION_UNACKNOWLEDGED')
+    assert.equal(refused.trace.status, 'refused')
+    assert.equal(refused.trace.boundary.permissionPolicy, 'deployment-prerequisite-must-configure-reject')
+    assert.equal(refused.trace.boundary.permissionAcknowledgement, 'missing')
+    assert.equal(h.calls.length, 0)
+    assert.equal(h.disposed(), 0)
+
+    const local = await h.tool.execute({
+      taskKind: 'spec-consistency',
+      prompt: 'Return contradictions from the supplied spec only.',
+    }, exec())
+    assert.equal(local.executed, true)
+    assert.equal(local.trace.actualProvider, 'spawn')
+    assert.equal(h.calls.length, 1)
   })
 })
 

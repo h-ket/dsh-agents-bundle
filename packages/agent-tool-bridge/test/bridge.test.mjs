@@ -1,10 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   startSkillsMcpServer,
   startToolBridgeServer,
   ToolBridgeError,
 } from '../dist/index.js'
+
+const packageVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 
 const skills = [
   {
@@ -83,6 +86,7 @@ test('serves the read-only skills MCP protocol on an authenticated loopback endp
     assert.equal(init.value.result.protocolVersion, '2025-11-25')
     assert.deepEqual(init.value.result.capabilities, { tools: {} })
     assert.equal(init.value.result.serverInfo.name, 'dsh-agent-tool-bridge')
+    assert.equal(init.value.result.serverInfo.version, packageVersion)
 
     const initialized = await rpc(running.server.url, {
       jsonrpc: '2.0',

@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import {
   createServer,
   type IncomingMessage,
@@ -6,6 +7,16 @@ import {
   type ServerResponse,
 } from 'node:http'
 import type { RuntimeMcpServer } from 'dsh-agent-runtime'
+
+function ownPackageVersion(): string {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: unknown }
+  if (typeof manifest.version !== 'string' || manifest.version.length === 0) {
+    throw new Error('dsh-agent-tool-bridge package.json has no version')
+  }
+  return manifest.version
+}
+
+const PACKAGE_VERSION = ownPackageVersion()
 
 /** Read-only skill summary exposed to an external agent. */
 export interface SkillBridgeSummary {
@@ -293,7 +304,7 @@ export async function startToolBridgeServer(
   const endpointPath = `/mcp/${token}`
   const mcpSessionId = randomBytes(16).toString('hex')
   const serverName = options.serverName ?? 'dsh'
-  const version = options.version ?? '0.2.0-alpha.1'
+  const version = options.version ?? PACKAGE_VERSION
   const toolTimeoutMs = options.toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS
   const maxConcurrentRequests = options.maxConcurrentRequests ?? DEFAULT_MAX_CONCURRENT_REQUESTS
   const expectedPath = Buffer.from(endpointPath)

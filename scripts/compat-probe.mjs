@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { loadProjectMetadata } from './project-metadata.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const expectedDsh = '0.3.0-rc.4'
+const expectedDsh = loadProjectMetadata(root).dshBaseline
 
 function packageJsonAt(path) {
   return JSON.parse(readFileSync(path, 'utf8'))

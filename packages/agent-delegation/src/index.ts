@@ -61,6 +61,13 @@ export interface AgentDelegationConfig {
   /** R1 execution preview: when true, register the single-child read-only route executor. Defaults to false. */
   readonly enableReadonlyExecution?: boolean
   /**
+   * Explicit deployment acknowledgment that external ACP providers must be
+   * configured with native permission "reject" on a disposable snapshot.
+   * Missing/false keeps local routes available but refuses external ACP
+   * execution before activation; this acknowledgment is not verified proof.
+   */
+  readonly acknowledgeExternalPermissionPrerequisite?: boolean
+  /**
    * Absolute path to a disposable/read-only review snapshot. The feature stays
    * disabled when this is omitted.
    */
@@ -92,6 +99,7 @@ export interface ResolvedAgentDelegationConfig {
   readonly maxFindings: number
   readonly timeoutMs: number
   readonly maxConcurrentExecutions: number
+  readonly externalPermissionAcknowledged: boolean
 }
 
 interface SubagentsApi {
@@ -221,6 +229,11 @@ export function resolveDelegationConfig(
     throw configError(`maxFindings must be an integer between 1 and ${MAX_CONFIG_FINDINGS}`)
   }
   const executionPolicy = resolveExecutionPolicy(config)
+  if (config.acknowledgeExternalPermissionPrerequisite !== undefined
+    && typeof config.acknowledgeExternalPermissionPrerequisite !== 'boolean') {
+    throw configError('acknowledgeExternalPermissionPrerequisite must be a boolean')
+  }
+  const externalPermissionAcknowledged = config.acknowledgeExternalPermissionPrerequisite === true
   return {
     snapshotRoot: rawRoot,
     allowedPaths: [...rawAllowed],
@@ -229,6 +242,7 @@ export function resolveDelegationConfig(
     maxFindings,
     timeoutMs: executionPolicy.timeoutMs,
     maxConcurrentExecutions: executionPolicy.maxConcurrentExecutions,
+    externalPermissionAcknowledged,
   }
 }
 
@@ -307,6 +321,12 @@ function buildReviewTool(
     },
     timeoutMs: executionPolicy.timeoutMs,
     async execute(args, exec) {
+      if (!config.externalPermissionAcknowledged) {
+        throw new ReviewError(
+          'DELEGATION_EXTERNAL_PERMISSION_UNACKNOWLEDGED',
+          'external ACP reviewer permission is a deployment prerequisite: configure the provider with permission "reject" on a disposable snapshot, then set acknowledgeExternalPermissionPrerequisite: true; the plugin cannot verify that setting',
+        )
+      }
       const focus = typeof args.focus === 'string' ? args.focus.trim() : ''
       if (focus.length === 0) throw argsError('focus must be a non-empty string')
       if (focus.length > MAX_FOCUS_CHARS) throw argsError(`focus must not exceed ${MAX_FOCUS_CHARS} characters`)
@@ -517,6 +537,9 @@ function buildRouteExecutorTool(
             dshToolRestriction: 'not-applicable',
             nativeTools: 'external-unverified',
             permissionPolicy: 'deployment-prerequisite-must-configure-reject',
+            permissionAcknowledgement: config?.externalPermissionAcknowledged === true
+              ? 'operator-acknowledged-not-verified'
+              : 'missing',
             snapshotEnforcement: 'host-before-after-fingerprint',
           }
         : target.kind === 'dsh-subagent'
@@ -597,6 +620,12 @@ function buildRouteExecutorTool(
           throw new ReviewError(
             'READONLY_ROUTE_SNAPSHOT_REQUIRED',
             'this read-only route requires the plugin snapshotRoot and allowedPaths for snapshot fingerprinting and findings validation',
+          )
+        }
+        if (target.kind === 'external-subagent' && config?.externalPermissionAcknowledged !== true) {
+          throw new ReviewError(
+            'DELEGATION_EXTERNAL_PERMISSION_UNACKNOWLEDGED',
+            'external ACP native permission is a deployment prerequisite: configure permission "reject" on a disposable snapshot and set acknowledgeExternalPermissionPrerequisite: true; the plugin cannot verify the external provider policy',
           )
         }
         const detectedSecret = detectOutboundSecret(prompt)
@@ -695,6 +724,7 @@ function buildRouteExecutorTool(
           || details.code === 'DELEGATION_PROVIDER_INCOMPATIBLE'
           || details.code === 'DELEGATION_PROVIDER_UNAVAILABLE'
           || details.code === 'DELEGATION_BUDGET_EXCEEDED'
+          || details.code === 'DELEGATION_EXTERNAL_PERMISSION_UNACKNOWLEDGED'
           || details.code === 'READONLY_ROUTE_SNAPSHOT_REQUIRED'
         const trace = finalizeTrace(aborted ? 'aborted' : refused ? 'refused' : 'failed', { error: details })
         if (aborted) {

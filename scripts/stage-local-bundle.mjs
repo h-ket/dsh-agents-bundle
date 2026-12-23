@@ -40,6 +40,13 @@ const packages = {
 const buildless = new Set(['dsh-agent-mode'])
 
 /**
+ * Packages supplied by the DSH installation rather than the bundle. Any new
+ * non-workspace dependency must either be added to the staging copy logic or
+ * explicitly added here; validateStagedRuntimeDependencies enforces that.
+ */
+const HOST_PROVIDED_DEPENDENCIES = new Set(['@deepseek-ai/schemastery'])
+
+/**
  * Core sub-bundle packages: shared runtime registry, ACP backend, LLM bridge,
  * Agent catalog, and Agent UI. The release bundle contains no second copy.
  */
@@ -217,7 +224,79 @@ function stageRuntimePackages(bundleDir, vendorPackages) {
     }
     cpSync(acpSdk, join(modulesDir, '@agentclientprotocol', 'sdk'), { recursive: true })
   }
+  validateStagedRuntimeDependencies(bundleDir, vendorPackages)
   console.log(`staged self-contained runtime packages under ${bundleDir.split(/[\\/]/).pop()}/node_modules/`)
+}
+
+function findStagedDependency(packageDir, dependency, bundleDir) {
+  const parts = dependency.split('/')
+  let current = packageDir
+  for (;;) {
+    const candidate = join(current, 'node_modules', ...parts)
+    if (existsSync(join(candidate, 'package.json'))) return candidate
+    if (current === bundleDir) return undefined
+    const parent = dirname(current)
+    const rel = relative(bundleDir, parent)
+    if (parent === current || rel.startsWith('..') || isAbsolute(rel)) return undefined
+    current = parent
+  }
+}
+
+/**
+ * Verify that every staged workspace package's declared runtime dependencies
+ * are physically present in the staged node_modules tree (or explicitly
+ * host-provided), including external packages' non-optional peers.
+ */
+export function validateStagedRuntimeDependencies(bundleDir, vendorPackages) {
+  const modulesDir = join(bundleDir, 'node_modules')
+  const visited = new Set()
+  const visit = (packageDir, requiredBy) => {
+    const manifestPath = join(packageDir, 'package.json')
+    if (!existsSync(manifestPath)) {
+      throw new Error(`staged dependency closure: missing package manifest at ${manifestPath} (required by ${requiredBy})`)
+    }
+    if (visited.has(packageDir)) return
+    visited.add(packageDir)
+    const manifest = readJson(manifestPath)
+    const packageName = typeof manifest.name === 'string' ? manifest.name : '<unnamed>'
+    const isBundledWorkspacePackage = Object.prototype.hasOwnProperty.call(packages, packageName)
+    const dependencies = manifest.dependencies ?? {}
+    const edges = Object.entries(dependencies)
+    if (!isBundledWorkspacePackage) {
+      for (const [dependency, range] of Object.entries(manifest.peerDependencies ?? {})) {
+        if (manifest.peerDependenciesMeta?.[dependency]?.optional === true) continue
+        if (dependencies[dependency] !== undefined) continue
+        edges.push([dependency, range])
+      }
+    }
+    for (const [dependency] of edges) {
+      if (Object.prototype.hasOwnProperty.call(packages, dependency)) {
+        if (!vendorPackages.includes(dependency)) {
+          throw new Error(`staged dependency closure: ${packageName} requires ${dependency}, which is not in the bundle vendor set`)
+        }
+        const target = join(modulesDir, ...dependency.split('/'))
+        if (!existsSync(join(target, 'package.json'))) {
+          throw new Error(`staged dependency closure: ${packageName} requires workspace package ${dependency}, which is missing from node_modules`)
+        }
+        visit(target, packageName)
+        continue
+      }
+      if (HOST_PROVIDED_DEPENDENCIES.has(dependency)) continue
+      const target = findStagedDependency(packageDir, dependency, bundleDir)
+      if (target === undefined) {
+        throw new Error(`staged dependency closure: ${packageName} requires ${dependency}, but it is neither staged nor host-provided`)
+      }
+      visit(target, packageName)
+    }
+  }
+  for (const name of vendorPackages) {
+    const target = join(modulesDir, ...name.split('/'))
+    if (!existsSync(join(target, 'package.json'))) {
+      throw new Error(`staged dependency closure: vendored workspace package ${name} is missing from node_modules`)
+    }
+    visit(target, 'bundle vendor set')
+  }
+  return { packagesChecked: visited.size }
 }
 
 function stageDevBundle(spec, outRoot) {

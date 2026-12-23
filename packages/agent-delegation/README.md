@@ -105,6 +105,7 @@ judging the candidates and composing the final answer.
 |---|---|---|
 | `enableRouteAdvisor` | `false` | Register the advisory `choose_workflow_route` tool (works without `snapshotRoot`). |
 | `enableReadonlyExecution` | `false` | Register the thin `execute_readonly_route` tool. `spec-consistency` local routes work without `snapshotRoot`; all code-review routes (compact/dense) and external routes require it. |
+| `acknowledgeExternalPermissionPrerequisite` | `false` | Explicit deployment acknowledgment that external ACP providers must be configured with native `permission: reject` on a disposable snapshot. Missing/false refuses external ACP execution (`DELEGATION_EXTERNAL_PERMISSION_UNACKNOWLEDGED`) before activation; local routes still work. The acknowledgment is operator-declared, not verified proof. |
 | `presetToolFilter` | — | Only for mounting this plugin inside a scoped Agent Preset: `{allow?: string[], deny?: string[]}` passed to `ctx.tools.restrict`; registers no delegation tools. Invalid/empty/no-op filters and `run_code` fail closed; missing/scoped-unavailable `ctx.tools.restrict` yields `DELEGATION_TOOL_RESTRICTION_UNAVAILABLE`. |
 | `localProvider` | `"spawn"` | Local DSH continuable provider used by `execute_readonly_route`; it must advertise `agentPreset` and `agentOptions`. |
 | `snapshotRoot` | — | Absolute path to the disposable review snapshot. Omit to keep `delegate_review` disabled. |
@@ -116,7 +117,11 @@ judging the candidates and composing the final answer.
 | `maxConcurrentExecutions` | `2` | Shared in-flight limit for `delegate_review` and `execute_readonly_route` (integer 1–16); excess calls fail with `DELEGATION_BUDGET_EXCEEDED` (route executor returns a refusal trace). Maximum `timeoutMs` is 1,200,000. |
 
 The `delegate_review` tool is deliberately inert without `snapshotRoot`, so the
-default bundle row does not expose it.
+default bundle row does not expose it. External ACP execution additionally
+requires `acknowledgeExternalPermissionPrerequisite: true`; otherwise
+`delegate_review` throws `DELEGATION_EXTERNAL_PERMISSION_UNACKNOWLEDGED` before
+provider lookup or activation, and external `execute_readonly_route` returns a
+refused trace with the same code before snapshotting or activation.
 
 The external provider must be configured separately. For example, the official
 out-of-process backend can be composed over `ctx.subagents` with an ACP command
@@ -152,9 +157,12 @@ files / 32 MiB.
   CLI still runs with its own tools and OS identity. This plugin does **not**
   provide an OS sandbox and **cannot verify or enforce the external provider's
   native permission mode**. Requiring `permission: reject` is a deployment
-  prerequisite, not a guarantee of this plugin; the trace reports
-  `permissionPolicy: "deployment-prerequisite-must-configure-reject"` so
-  callers cannot mistake it for enforced policy. Use a disposable/read-only
+  prerequisite, not a guarantee of this plugin; it must be explicitly
+  acknowledged in config before external execution. The trace reports
+  `permissionPolicy: "deployment-prerequisite-must-configure-reject"` and
+  `permissionAcknowledgement: "operator-acknowledged-not-verified"` (or
+  `"missing"` on a refused run) so callers cannot mistake it for enforced
+  policy. Use a disposable/read-only
   snapshot outside the caller's write authority, never a live repository with
   signing material or credentials.
 - Fingerprinting covers only in-scope content (`allowedPaths`). A write outside

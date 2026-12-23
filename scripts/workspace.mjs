@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writePackageBuildManifest } from './build-manifest.mjs'
+import { checkProjectMetadata } from './project-metadata.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc')
@@ -63,6 +64,17 @@ function compatProbe() {
   run([join(root, 'scripts', 'compat-probe.mjs')], root)
 }
 
+function checkMetadata() {
+  console.log('\n[metadata] version, engines, dependency pins and workspace exceptions')
+  const result = checkProjectMetadata(root)
+  if (!result.ok) {
+    for (const error of result.errors) console.error(`metadata error: ${error}`)
+    process.exit(1)
+  }
+  const { version, dshBaseline, manifests, releaseAgeEntries } = result.summary
+  console.log(`metadata OK: ${manifests} manifests, version ${version}, DSH ${dshBaseline}, ${releaseAgeEntries} release-age exclusions`)
+}
+
 switch (command) {
   case 'build':
     build()
@@ -74,12 +86,16 @@ switch (command) {
     test()
     break
   case 'verify':
+    checkMetadata()
     compatProbe()
     build()
     test()
     break
   case 'compat':
     compatProbe()
+    break
+  case 'metadata':
+    checkMetadata()
     break
   default:
     console.error(`unknown command: ${command}`)
