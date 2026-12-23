@@ -2,6 +2,7 @@
 
 > 日期：2026-12-23（Asia/Shanghai）
 > 基线：`r1/alpha-2`（`0.2.0-alpha.1` 实验预发布，版本号不变）；处置依据为工作区中的 [multi-model-review.md](multi-model-review.md) 八审（该文件的未提交改动保持原样，不被本轮修改）。
+> 版本收尾说明：代码处置在原 alpha.1 开发基线上验证；随后按收尾约定统一升为 `0.2.0-alpha.2` 并重新验证/暂存，本文历史验证数字保留原记录。
 > 范围：只处理 P0-3、P0-2、P0-1；P1（README 瘦身、模块拆分、全量本地化、单一生成 bundle 清单）不在本轮范围。真实模型 smoke 未在本轮重跑；证据仍以 [执行记录 R1 iteration 2](execution-record-r1-iteration2.md) 为准。
 
 ## P0-3：版本与兼容性单一真源

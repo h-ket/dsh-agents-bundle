@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.2.0-alpha.2] - 2026-12-23
+
+实验性开发检查点（R1 证据门禁与八审 P0 加固）。**无新 tag、未推送远端、不是稳定版或净收益证明**；本批改动未证明 routed 优于固定基线。
+
+### 新增与变更
+
+- **R1 评测协议与证据采集**：新增 `scripts/r1-evaluate.mjs`（任务包/运行记录校验、findings/conflicts/manual 评分、paired 质量/耗时/token/USD 对比及固定限制声明）与 `docs/design/r1-evaluation-protocol.md`；`scripts/r1-collect-runs.mjs` 支持从隔离 DSH 会话采集 routed `execute_readonly_route` 结果（`collect`）和直接固定基线的最终输出/main-only usage（`collect-direct`）。
+- **加固后真实模型合成 smoke 与配对证据**：在临时隔离 `DSH_HOME` 重跑 spec（Hy4 Flash）、compact（外部 ACP DevEco）、dense（本地 DeepSeek）并补固定单主 Agent baseline（DeepSeek V4.1 Flash，无委托 bundle）；保存脱敏 `runs`、paired 报告、任务种子与执行记录。两臂均 11 TP / 0 FN，但 routed 多 3 FP、平均外层耗时 32,180.3 vs 22,336.7 ms、2 对可计量任务 token 45,766 vs 24,228；外部 compact 用量未知。合成单次样本不支持 R1 净收益结论，不进入 R2。
+- **trace 时间戳修复**：`execute_readonly_route` 的 `trace.startedAt` 改用墙钟 `Date.now()`（elapsed 仍为相对计时），避免将 `performance.now()` 当 UTC 日期；新增回归断言。
+- **版本/兼容性门禁（八审 P0-3）**：新增 `scripts/project-metadata.mjs` 并在 `verify` 最先运行，校验根 + 11 个 manifest 的 version、`engines.node`/`engines.dsh`、所有 `@deepseek-ai/dsh-*` devDependency 钉版与 `pnpm-workspace.yaml` 的 28 条 release-age 例外；`compat-probe.mjs` 和 release 测试改从该单一真源读取；`agent-tool-bridge` 的 `serverInfo.version` 改为读取自身 `package.json`；补齐 5 个包的 `engines.node`。
+- **依赖与外部权限前提（八审 P0-2）**：删除 `runtime-acp` 未使用的直接依赖 `zod` 并同步 lockfile importer；staging 新增声明依赖传递闭包校验（workspace 包、外部依赖及非 optional peer，显式 host-provided `@deepseek-ai/schemastery`）。`agent-delegation` 新增 `acknowledgeExternalPermissionPrerequisite`（默认 false）：未显式确认时 `delegate_review` 与外部 ACP 路线在激活前拒绝 `DELEGATION_EXTERNAL_PERMISSION_UNACKNOWLEDGED`，trace boundary 暴露 `permissionPolicy` / `permissionAcknowledgement`（`operator-acknowledged-not-verified` 或 `missing`）。该确认是部署方声明，不是权限强制或验证。
+- **验收与 CI 门禁（八审 P0-1）**：新增 `docs/acceptance-checklist-alpha.md` 并更新 alpha 版本文档；CI workflow 扩为 Ubuntu + Windows 矩阵，增加 `smoke:capabilities` 与 `stage:local`。
+
+### 验证与仍未验证
+
+- 本地基线：`node scripts/workspace.mjs verify` **169/169 测试通过**（含 metadata、staging 依赖闭包、外部权限前提和配对证据协议回归）；`node scripts/smoke-capabilities.mjs` 通过；`node scripts/stage-local-bundle.mjs` 成功，staged manifest 版本统一为 `0.2.0-alpha.2`。
+- 未验证：GitHub Actions 远端 Ubuntu/Windows job、`pnpm install --frozen-lockfile`（本机未运行 pnpm）、真实独立留出任务、真实用户采用、外部 ACP token/费用来源、Q2/Q3 宿主权限与不可变隔离；P1 可读性/产品化项留待后续。
+- 根与 11 个 workspace 包（12 manifests）版本统一为 `0.2.0-alpha.2`；本地提交，不自动打 tag 或推送。历史 `0.2.0-alpha.1` 条目、tag 与证据不追改。
+
 ## [0.2.0-alpha.1] - 2026-12-23
 
 首个**实验性 alpha 预发布**（非稳定版）。从 v0.1.7 的单 Agent 能力收束，转向**统一主体下的动态多 Agent 工作流优化**：主 Agent 掌握目标、预算、审批和最终验收，按任务结构在本地 DSH 子 Agent、不同模型和受控外部 ACP 之间做最小路由；先交付只读、可验证、默认关闭的薄原型。

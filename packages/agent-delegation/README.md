@@ -2,7 +2,7 @@
 
 Read-only delegated review for DSH Agents, built on the public DSH subagent seam
 (`ctx.subagents`) introduced in DSH `0.3.0-rc.4`. Experimental R1 entry in
-`dsh-agents-bundle` `0.2.0-alpha.1`.
+`dsh-agents-bundle` `0.2.0-alpha.2`.
 
 The plugin is **default disabled** and **read-only in scope**. It does not
 implement a task kernel, a workspace lease, automatic approvals, or write

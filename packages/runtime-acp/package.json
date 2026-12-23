@@ -1,6 +1,6 @@
 {
   "name": "dsh-runtime-acp",
-  "version": "0.2.0-alpha.1",
+  "version": "0.2.0-alpha.2",
   "description": "Agent Client Protocol (ACP) runtime adapter for DSH Agents.",
   "type": "module",
   "main": "./dist/index.js",

@@ -1,9 +1,9 @@
 # 方向：统一主体下的动态多 Agent 工作流优化
 
 > 状态：**Fork 方向基线**（2026-12-22，取代 2026-12-19 的“受管委托与可收放外部自治”上位方向）<br>
-> 阶段：R0 受控实验完成；**R1 第一迭代已形成 `0.2.0-alpha.1` 实验预发布**（2026-12-23）。真实用户需求、独立任务泛化、真实任务收益与完整美元成本尚未证明。<br>
+> 阶段：R0 受控实验完成；R1 首轮 `0.2.0-alpha.1` 实验预发布后，**当前为 `0.2.0-alpha.2` 实验性开发检查点**（2026-12-23；无新 tag/未推送），补评测/采集、加固后合成 paired smoke 与八审 P0 门禁。真实用户需求、独立任务泛化、真实任务收益与完整美元成本尚未证明。<br>
 > 规范关系：本文件、[路线图](roadmap.md)、[工作流路由设计](design/workflow-routing.md) 为当前依据；[受管委托运行时设计](design/governed-delegation.md) 保留为受托执行者的边界参考，不再是总方向。历史文档冲突时以本文件为准。
-> 当前版本为 **v0.2.0-alpha.1**（实验性，非稳定版）；v0.1.7 为前一已实现基线。真实需求/收益门槛未满足前不得据此宣称稳定收益或进入 R2。
+> 当前版本为 **v0.2.0-alpha.2**（实验性开发检查点，非稳定版）；v0.2.0-alpha.1 是首个 R1 实验预发布，v0.1.7 为前一实现基线。真实需求/收益门槛未满足前不得据此宣称稳定收益或进入 R2。
 
 ## 一句话定位
 
@@ -78,6 +78,7 @@
 - 已实现并完成隔离真实模型 smoke：**确定性路由建议** `choose_workflow_route`（`enableRouteAdvisor: true`）和只读薄执行器 `execute_readonly_route`（`enableReadonlyExecution: true`）。本地目标必须是有 `agentPreset`/`agentOptions` 能力的 continuable provider，使用 rc.4 preset `agents-readonly-review` / `agents-spec-consistency`；外部 ACP 必须是外部 one-shot provider，部署方须把外部权限模式配置为 reject（插件无法检查或强制该模式，不能视为 DSH 保证），并配置 `snapshotRoot`。两个 preset 通过 `ctx.tools.restrict` 隐藏宿主工具：实测 spec 子请求工具 `[]`，readonly-review 仅 `read/glob/grep`。代码审查路由要求严格 JSON findings 宿主校验；快照每次复验路径/类型/大小，拒绝符号链接逃逸；执行器有界（prompt ≤ 64 KiB，timeout ≤ 20 min，共享并发默认 2/上限 16）并扫描/脱敏高置信度密钥；轨迹含 traceId、childId/cwd、前后快照 hash、失败/取消状态（token usage 当前为 null），随工具结果进会话日志，无独立持久存储。完整限制见[R1 执行记录](execution-record-r1-iteration1.md)与[七审处置记录](multi-model-review.md)。
 - R1 暂限于**只读**：规格矛盾审查、紧凑规格驱动代码审计、密集代码审查的实验性选路；不自动写入、不自动审批、不宣称通用。
 - 进入 R1 是用户决定的受控原型推进；**真实任务需求门槛尚未满足**。`0.2.0-alpha.1` 已作为实验性 alpha 在本地提交并打 annotated tag（未推送远端）；真实净收益证明前不得发布稳定版、宣称产品收益或进入 R2。美元费用/单价没有自动熔断，仍是人工门禁。
+- 随后的 `0.2.0-alpha.2` 已统一升版并本地提交：仅追加 R1 评测/证据采集、paired 合成 smoke（结果对 routed 不利）、trace 时间戳修复与八审 P0 门禁；未打新 tag、未推送，仍不满足 R1 退出条件。
 
 ## 非目标
 

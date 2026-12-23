@@ -1,8 +1,8 @@
 # 下一阶段开发准备：`0.2.0-alpha.2`（候选）
 
-> 状态：2026-12-23，`v0.2.0-alpha.1` 发布后准备；候选范围尚未冻结，不代表已承诺功能。
+> 状态：2026-12-23，`0.2.0-alpha.2` 收尾已统一升版（无新 tag/未推送）；本文保留从 alpha.1 发布后准备到 alpha.2 开发/加固的过程记录。
 > 基线：发布提交 `fec6d63` / tag `v0.2.0-alpha.1`；开发分支 `r1/alpha-2`。
-> 版本规则：沿用标准 SemVer；开发期间包版本先保持 `0.2.0-alpha.1`，下一个检查点收尾时再统一改为 `0.2.0-alpha.2` 并 staging/tag。
+> 版本规则：沿用标准 SemVer；开发期间曾保持 `0.2.0-alpha.1`，收尾时已统一改为 `0.2.0-alpha.2` 并完成 staging；是否打新 tag/推送待用户确认。
 > 定位：仍是实验性预发布；真实需求、独立任务泛化、美元成本与稳定净收益均未证明。
 
 ## 阶段目标
@@ -49,3 +49,4 @@
 - 本文冻结下一阶段的工作顺序与验证口径；
 - **WP1 的首个离线切片已落地**：`scripts/r1-evaluate.mjs` + `docs/design/r1-evaluation-protocol.md` + 评测协议测试。支持任务包/运行记录校验、findings/conflicts/manual 评分、status/missing/失败记录、paired 质量/耗时/token/cost 对比、usage 来源声明与不可插补声明；`npm run eval:r1 -- ...`（或 `node scripts/r1-evaluate.mjs ...`）可离线校验/汇总。
 - **真实运行证据采集与配对 smoke 已接线**：`scripts/r1-collect-runs.mjs` 支持从隔离 DSH 路由会话与直接基线主会话（`collect-direct`）提取并验证协议记录；在修正防护后重跑三条既有合成真实模型 smoke（spec Hy、compact 外部 DevEco、dense 本地 DeepSeek）并补了固定单主 Agent 基线（DeepSeek V4.1 Flash，无委托 bundle），见 [执行记录 R1 iteration 2](execution-record-r1-iteration2.md) 与 [脱敏证据目录](evidence/r1-alpha1-post-hardening/README.md)。当前 `r1/alpha-2` 全仓 **164/164** 测试通过；真实 smoke 暴露并修复了 `trace.startedAt` 相对计时误作墙钟时间戳的问题。**配对结果对本批 routed 不利**：两臂均 11 TP / 0 FN，但 routed 多 3 FP（precision 78.6% vs 100%）、平均外层耗时 32,180.3 vs 22,336.7 ms，2 对可计量任务 token 45,766 vs 24,228；compact 外部用量未知。只是单次合成、工具面不同且无独立新留出/真实用户任务，不足以支持 R1 净收益或进入 R2。
+- **收尾状态**：八审 P0 处置后 `verify` **169/169**、`smoke:capabilities`、`stage:local` 在本机通过；根 + 11 workspace manifest、CHANGELOG、README、验收清单与随包 README 已统一到 `0.2.0-alpha.2`；远端 CI/Windows 与 frozen-lockfile 仍待实际验证，P1 项未处理。

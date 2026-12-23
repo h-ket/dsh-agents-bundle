@@ -3,13 +3,13 @@
 > **Fork 方向状态（2026-12-22）**<br>
 > 本 fork 的后续方向是**统一主体下的动态多 Agent 工作流优化**：DSH 主 Agent 持有目标、预算、审批与最终验收；根据任务结构和运行时状态动态选择单 Agent、工具、不同模型的本地子 Agent 或受控外部 ACP 执行者。约束稳定，路径不预先固定。<br>
 > 规范入口：[方向](docs/direction.md) · [路线图](docs/roadmap.md) · [R1 路由设计](docs/design/workflow-routing.md) · [R0 执行记录](docs/execution-record-r0-workflow-validation.md) · [文档索引](docs/README.md)。<br>
-> 当前版本为 **v0.2.0-alpha.1 实验预发布**（2026-12-23）：R1 只读路由/薄执行器、两个最小能力 Agent Preset 与宿主工具限制已完成单元测试和隔离真实模型 smoke。真实任务需求/稳定净收益未证明；下方为 v0.1.7 及以前基线和历史说明，与旧展望冲突时以新方向文档为准。
+> 当前版本为 **v0.2.0-alpha.2 实验性开发检查点**（2026-12-23）：在 alpha.1 的 R1 只读路由/薄执行器/最小预设基础上，新增 R1 评测协议与会话采集、加固后合成真实模型 paired smoke（routed 未显示净优势）、metadata/依赖闭包/外部 ACP 权限前提门禁、验收清单与 Windows CI。真实任务需求、独立留出与稳定净收益仍未证明；下方为 v0.1.7 及以前基线和历史说明，与旧展望冲突时以新方向文档为准。
 
 个人实验项目。原路线从已安装的 DevEco Code 开始验证 ACP 单 Agent 接入与通用底座；这些实现、测试和可逆性资产仍是新主线的基线，但不再决定后续产品形态。质量仍较粗糙，不建议在生产环境使用，本仓库主要用于记录架构演进与开发实验。
 
 **v0.1.7 已实现的定位（历史基线）**：让 DSH 成为 Agent 宿主和编排层，外部 ACP Agent 可作为当前会话的运行时，保留自己的模型、工具、skills 和登录状态；DSH 管理会话、审批、展示和持久恢复。按新方向，这一“外部 Agent 直接当主模型/模式”的能力保留为单 Agent 直接模式，不再是多 Agent 主线。
 
-当前版本：**v0.2.0-alpha.1**（实验性预发布，不是稳定版）。首个按新方向交付的 R1 检查点；v0.1.7 是前一实现基线（单 Agent 能力收束）。新版本的 R1 只读路由、薄执行器、最小预设与真实 smoke 详见 [CHANGELOG.md](CHANGELOG.md) 与 [R1 执行记录](docs/execution-record-r1-iteration1.md)；真实需求/稳定收益未证明，勿用于生产承诺。
+当前版本：**v0.2.0-alpha.2**（实验性开发检查点，不是稳定版；无新 tag/未推送）。继承 alpha.1 的 R1 只读路由、薄执行器、最小预设，并补 R1 评测/采集、paired 合成 smoke 证据、八审 P0 门禁与验收清单；详见 [CHANGELOG.md](CHANGELOG.md)、[执行记录 R1 iteration 2](docs/execution-record-r1-iteration2.md) 与 [八审 P0 处置记录](docs/execution-record-review-p0.md)。真实需求/独立留出/稳定收益未证明，勿用于生产承诺。
 
 兼容性基线：DSH `>=0.3.0-rc.4 <0.4.0-0`，Node.js `>=24.0.0`；根、11 个 workspace 包与 staged bundle 均要求 rc.4（历史 v0.1.7 检查点发布基线为 rc.3）。`compat:probe` 对 rc.4 的 scoped `ctx.tools.restrict`、`getProvider/startActivation`、Agent Preset、persona、tool-fs 契约做源码断言；未提供 `DSH_INSTALL_DIR` 时明确输出 NOT VERIFIED，不把 dev 包检查冒充运行时验证。
 
@@ -148,7 +148,7 @@ node scripts/smoke-capabilities.mjs # M5：mock ACP Agent + 真桥 + 真 SDK 的
 - `dsh-agent-mode`：客户端 bundle 语法、slot/settings 注册、catalog 派生逻辑、catalog store、草稿保留、环境变量/shell/工具桥表单、locale 键 parity、错误映射和 face 服务委托。
 - `dsh-agents-bundle`：bundle 清单、patch、发布组合（`core` / `agent-deveco` 子 bundle）、开发 split 模式、项目元数据门禁与 staged 依赖闭包校验。
 
-当前开发分支 `r1/alpha-2`：**169 个测试通过**（发布基线 `0.2.0-alpha.1` 为 155；新增 R1 评测/采集/元数据/依赖闭包/外部权限前提等回归）。另运行 metadata 门禁、1 个兼容探针与常驻能力冒烟脚本；完整数字以 `node scripts/workspace.mjs verify` 为准。七审 Q1–Q15 与八审 P0 的修复和仍存限制见 `docs/multi-model-review.md` 七审处置记录与 `docs/execution-record-review-p0.md`。
+当前开发分支 `r1/alpha-2`（版本 `0.2.0-alpha.2`）：**169 个测试通过**（发布基线 `0.2.0-alpha.1` 为 155；新增 R1 评测/采集/元数据/依赖闭包/外部权限前提等回归）。另运行 metadata 门禁、1 个兼容探针与常驻能力冒烟脚本；完整数字以 `node scripts/workspace.mjs verify` 为准。七审 Q1–Q15 与八审 P0 的修复和仍存限制见 `docs/multi-model-review.md` 七审处置记录与 `docs/execution-record-review-p0.md`。
 
 ## 本地安装到 DSH
 

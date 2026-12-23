@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-delegation",
-  "version": "0.2.0-alpha.1",
+  "version": "0.2.0-alpha.2",
   "description": "Read-only delegated review through DSH subagents with host-side evidence validation.",
   "type": "module",
   "main": "./dist/index.js",
