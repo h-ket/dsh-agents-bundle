@@ -5,18 +5,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, chooseWorkflowRoute, ROUTING_PRESET_IDS, WORKFLOW_ROUTING_POLICY_VERSION } from '../dist/index.js'
 
-test('spec consistency routes to the held-out validated Hy4 Flash subagent', () => {
+test('spec consistency keeps the Hy4 Flash target as a downgraded pilot after paired smoke', () => {
   const result = chooseWorkflowRoute({ taskKind: 'spec-consistency' })
   assert.equal(result.policyVersion, WORKFLOW_ROUTING_POLICY_VERSION)
+  assert.equal(WORKFLOW_ROUTING_POLICY_VERSION, 'r1-lab-2')
   assert.equal(result.priority, 'balanced')
   assert.deepEqual(result.target, {
     kind: 'dsh-subagent',
     llm: { provider: 'opencode-go', model: 'hy4-flash' },
     preset: ROUTING_PRESET_IDS.specConsistency,
   })
-  assert.equal(result.evidence, 'heldout-validated')
+  assert.equal(result.evidence, 'pilot')
   assert.equal(result.fallback, undefined)
   assert.ok(result.warnings.some((warning) => warning.includes('synthetic lab tasks')))
+  assert.ok(result.warnings.some((warning) => warning.includes('no net routed advantage')))
+  assert.ok(result.warnings.some((warning) => warning.includes('5 target conflicts plus 3 extra reports')))
 })
 
 test('compact spec-driven code review routes to external ACP with a DSH fallback', () => {
@@ -28,6 +31,7 @@ test('compact spec-driven code review routes to external ACP with a DSH fallback
     preset: ROUTING_PRESET_IDS.readonlyReview,
   })
   assert.equal(result.evidence, 'pilot')
+  assert.ok(result.warnings.some((warning) => warning.includes('external token usage was unavailable')))
 })
 
 test('dense code review exposes the observed quality / balanced / speed tradeoff', () => {
@@ -54,6 +58,7 @@ test('dense code review exposes the observed quality / balanced / speed tradeoff
     llm: { provider: 'opencode-go', model: 'hy4-flash' },
     preset: ROUTING_PRESET_IDS.readonlyReview,
   })
+  assert.ok(balanced.warnings.some((warning) => warning.includes('dense/balanced') && warning.includes('used more tokens')))
 
   const speed = chooseWorkflowRoute({ taskKind: 'dense-code-review', priority: 'speed' })
   assert.deepEqual(speed.target, { kind: 'external-subagent', provider: 'acp' })
@@ -64,6 +69,7 @@ test('unknown or general task shapes stay with the single DSH main Agent', () =>
   const general = chooseWorkflowRoute({ taskKind: 'general', priority: 'speed' })
   assert.deepEqual(general.target, { kind: 'self' })
   assert.equal(general.evidence, 'unverified')
+  assert.ok(general.warnings.some((warning) => warning.includes('no net routed advantage')))
   assert.throws(() => chooseWorkflowRoute({ taskKind: 'unknown' }), RangeError)
   assert.throws(() => chooseWorkflowRoute({ taskKind: 'general', priority: 'unknown' }), RangeError)
 })

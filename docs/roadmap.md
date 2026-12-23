@@ -70,6 +70,7 @@ R2、R3 不应提前抢占 R1。路线主轴是完成最小路由验证并下调
 
 2. **执行原型后续（R1 复验与收敛）**
    - 单子任务 execute 路径已在隔离真实模型环境跑通；下一步用真实任务、独立任务族与固定基线对照净收益，而非继续加功能；
+   - 加固后合成 paired smoke（alpha.2）显示 routed 未占优势；当前策略 `r1-lab-2` 已降级为全部 pilot/unverified 并冻结功能，下一版本方案见 [alpha.3 收敛计划](next-version-plan-alpha3.md)；
    - DSH 主 Agent 保持主循环与主位；不新造一套通用调度内核；
    - 记录路由决定、实际执行者、耗时/tokens、验收结果与失败原因；出现偏差/失败可回退主 Agent 自己做。
 
@@ -122,4 +123,4 @@ R2、R3 不应提前抢占 R1。路线主轴是完成最小路由验证并下调
 - 原“固定只读审查”草稿方案（从未发布、无 tag）已在 T1 止损，**不恢复**；本 `0.2.0-alpha.1` 按新方向重新界定，只含 R1 只读路由/执行/预设与文档，不含旧固定审查方案或 `v0.2 原生团队`计划。
 - 下一步只有在真实任务与新留出任务上取得可复现净收益，才考虑稳定版或 R2；未验证前不承诺更多功能和稳定版本。
 - 新方向文档随 R0/R1 更新，历史 `docs/execution-record-v0.1.*` 不追改。
-- 下一阶段（`0.2.0-alpha.2` 候选）开发准备见 [next-version-plan.md](next-version-plan.md)：先完成加固后真实模型复验与残余安全/可观测性收敛，不提前进入 R2。
+- alpha.2 开发准备记录见 [next-version-plan.md](next-version-plan.md)；当前 `0.2.0-alpha.3` 收敛、公平对照与收尾方案见 [next-version-plan-alpha3.md](next-version-plan-alpha3.md)，不提前进入 R2。

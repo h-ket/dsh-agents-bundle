@@ -22,10 +22,18 @@ registers the model-facing tool `choose_workflow_route`.
   strength (`heldout-validated`, `pilot`, or `unverified`), optional fallback,
   and warnings. It does **not** start agents, modify files, approve anything, or
   verify a future result.
-- Current lab-derived rules: spec consistency → Hy4 Flash; compact code review →
+- Current lab-derived rules (`r1-lab-2`, evidence downgraded): spec consistency →
+  Hy4 Flash (pilot); compact code review →
   external ACP (DevEco; pilot C1); dense code review quality → GLM-5.3,
   balanced → DeepSeek V4.1 Flash, speed → external ACP with a lower-recall
   warning; general → the main Agent handles it.
+- The post-hardening paired synthetic smoke (v0.2.0-alpha.2, n=3) found no
+  routed net advantage: both arms matched 11 target seeds with 0 misses, but
+  routed added 3 false positives, was slower in mean outer time, and used more
+  tokens where both arms were measured. The `r1-lab-2` warnings surface this
+  per route; treat all recommendations as pilots to re-test, and do not infer
+  generalized quality or dollar-cost benefit. No new routing capability is
+  being added during the alpha.3 convergence phase.
 - Evidence is synthetic-lab data only; real-task validity, model availability,
   and dollar cost are not established. The DSH main Agent owns acceptance.
 

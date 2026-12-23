@@ -1,6 +1,6 @@
 # R1 设计：薄的路由建议原型与动态工作流边界
 
-> 状态：R1 第一迭代设计（2026-12-22 实验，2026-12-23 验证）；随 `0.2.0-alpha.1` 首次实验预发布，当前打包版本为 `0.2.0-alpha.2`（实验性开发检查点）；非稳定接口，不代表真实任务收益已验证。
+> 状态：R1 第一迭代设计（2026-12-22 实验，2026-12-23 验证）；随 `0.2.0-alpha.1` 首次实验预发布，当前打包版本为 `0.2.0-alpha.2`（实验性开发检查点），alpha.3 收敛阶段将策略版本降级为 `r1-lab-2`；非稳定接口，不代表真实任务收益已验证。
 > 上位：[方向](../direction.md) · [路线图](../roadmap.md) · [R0 执行记录](../execution-record-r0-workflow-validation.md)。
 > 旧 [受管委托运行时设计](governed-delegation.md) 保留为受托执行者的边界参考；它不是总方向，也不要求先做通用任务内核。
 
@@ -21,20 +21,22 @@
 
 - `taskKind`（只读枚举）：`spec-consistency`、`compact-code-review`、`dense-code-review`、`general`；
 - `priority`：`quality` | `balanced`（默认）| `speed`；
-- 返回：`policyVersion='r1-lab-1'`、建议目标（`self` / `dsh-subagent` + 建议 provider/model + 只读 worker preset / `external-subagent` + provider 名）、理由、`evidence: heldout-validated | pilot | unverified`、可选 fallback 和警告。
+- 返回：`policyVersion='r1-lab-2'`、建议目标（`self` / `dsh-subagent` + 建议 provider/model + 只读 worker preset / `external-subagent` + provider 名）、理由、`evidence: heldout-validated | pilot | unverified`、可选 fallback 和警告。`r1-lab-2` 将全部具体路由降为 `pilot` 或 `unverified`（见下方 paired smoke 说明）。
 
 当前规则（证据见执行记录，均仅限只读实验）：
 
 | taskKind | priority | 建议目标 | evidence |
 |---|---|---|---|
-| spec-consistency | 任意 | DSH 子 Agent，`opencode-go/hy4-flash` | heldout-validated（B2） |
-| compact-code-review | 任意 | 外部 ACP（配置名 `acp`，即 DevEco 默认） | pilot（C1 3 次）；fallback DSH Hy |
-| dense-code-review | quality | DSH 子 Agent GLM-5.3 | pilot（T1） |
-| dense-code-review | balanced | DSH 子 Agent DeepSeek V4.1 Flash | pilot（T1） |
-| dense-code-review | speed | 外部 ACP（DevEco 默认），警告召回较低 | pilot（T1） |
+| spec-consistency | 任意 | DSH 子 Agent，`opencode-go/hy4-flash` | pilot（旧 B2 留出后，paired smoke 中 5+3 额外报告 vs 固定基线 5+0） |
+| compact-code-review | 任意 | 外部 ACP（配置名 `acp`，即 DevEco 默认） | pilot（C1 3 次；paired smoke 宿主校验 5/5，外部 usage 未知）；fallback DSH Hy |
+| dense-code-review | quality | DSH 子 Agent GLM-5.3 | pilot（T1；paired smoke 未覆盖 quality） |
+| dense-code-review | balanced | DSH 子 Agent DeepSeek V4.1 Flash | pilot（T1；paired smoke 单种子打平但更慢/更多 token） |
+| dense-code-review | speed | 外部 ACP（DevEco 默认），警告召回较低 | pilot（T1；paired smoke 仅覆盖 balanced） |
 | general | 任意 | self（主 Agent 自己/普通工具） | unverified |
 
 其中 DSH 子 Agent 目标带 worker preset：`spec-consistency` → `agents-spec-consistency`（无工具）；其余只读代码审查目标 → `agents-readonly-review`。
+
+**加固后 paired smoke 的降级依据**：alpha.2 的三条合成任务配对结果（routed vs 固定单主 Agent baseline）为两臂均 11 TP / 0 FN，但 routed 多 3 FP、平均外层耗时 32,180.3 vs 22,336.7 ms、2 对可计量任务 token 45,766 vs 24,228；外部 compact token 未知。因此 `r1-lab-2` 警告不再把旧 pilot/held-out 结果当净收益，所有推荐都应作为待复验 pilot；完整限制与下一步见 [alpha.3 方案](../next-version-plan-alpha3.md)。
 
 ### 2.2 两个真实 Preset（入选 R1 第一迭代）
 
@@ -77,6 +79,7 @@
 2. **本轮已完成真实只读 smoke**：在隔离 DSH profile / 有效凭证下验证 `spec-consistency`（工具 []，5 TP + 1 overreach）、`compact-code-review`（外部 ACP，5/5 findings）、`dense-code-review/balanced`（工具仅 read/glob/grep，正确指出目标缺陷）。记录见[执行记录](../execution-record-r1-iteration1.md)。
 3. 仍需用真实任务、新独立任务族和固定基线做净收益复验；当前只达到实验性 alpha 预发布门槛，未达到真实需求/稳定版门槛。复验通过才升级 evidence/策略；否则保留警告/回退并收敛。
 4. 任何写操作不在 R1 入口范围内；需要写入时必须先具备可证明的隔离、审批和证据门禁。
+5. **alpha.3 收敛冻结**：不新增路由/模型/协议/UI；先完成公平匹配基线与独立留出；只有复现质量或净成本优势才保留对应规则，否则收敛为固定执行者/单 Agent 默认。详见 [next-version-plan-alpha3.md](../next-version-plan-alpha3.md)。
 
 ## 4. 停止/收敛条件
 
