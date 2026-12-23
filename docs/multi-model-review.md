@@ -949,3 +949,99 @@ v0.1.7 三项新能力的主线实现**经本轮独立复核后与五审结论�
 - **证据仍为合成任务**：七审加固后的 155 项测试与 smoke 覆盖协议/负路径，不替代真实任务需求、独立留出泛化与美元净收益；`0.2.0-alpha.1` 仍是实验性预发布，真实任务触达外部 ACP 前应复核 Q2 部署前提。
 - **真实模型 smoke 未重跑**：当前真实输出（spec 5 TP/1 overreach、compact 5/5 且旧输出一条缺 lineEnd、dense 正确）来自加固前原型；本轮没有证据宣称加固后真实模型质量提升。无独立持久 trace 存储、无 token usage、无自动费用熔断。
 - **打包/CI 残余**：内容 manifest 与临时替换降低了 stale/半成品风险，但非跨崩溃事务；`verify` 设计上会 build 写入 `dist`；`smoke-deveco` 仍是真实 CLI 手测，R1 路径由 `smoke-capabilities` 覆盖；远端 CI 未执行。
+
+---
+
+## 八审：可读性与产品化专项审查（2026-12-23，hy4-flash 子代理 + 主代理核验）
+
+| 项 | 值 |
+|---|---|
+| 审查对象 | `r1/alpha-2` 工作区（`v0.2.0-alpha.1` 实验预发布基线；12 个 manifest、164 个测试） |
+| 审查执行 | DeepSeek Harness 子代理（hy4-flash）独立静态通读 + 主代理交叉核验 |
+| 审查方法 | 静态通读源码、测试、脚本、staging 产物与全部文档；不修改任何被审查代码 |
+| 审查聚焦 | 可读性（模块体量、重复、命名、文档与代码一致性、测试可读性）与产品化（安装门槛、版本单一真源、本地化、验收门禁、CI） |
+
+> 状态说明：本节不改写此前一到七审及处置记录的事实；仅追加可读性/产品化视角的新发现与建议。
+
+### 结论概述
+
+方向、路线、设计与执行记录的分层纪律仍是本项目最强项，能力边界与未证明收益的披露非常诚实（`docs/README.md:5-19`、`docs/execution-record-r1-iteration2.md:38`）。本轮新增风险集中在三处：**安装与验收门槛**（手工 build+stage+完整重启 DSH，且 `docs/acceptance-checklist.md` 227 行全属 v0.1.7 历史，没有 alpha.1/R1 的验收清单与 Windows CI）、**版本与组合元数据多处硬编码**（12 个 manifest 目前一致，但缺少自动门禁）、**根 README 346 行中主体仍是 v0.1.3–v0.1.7 历史叙述**，掩盖了安装包内仅 38 行的清晰产品说明（`packages/agents-bundle/release/README.md`）。可读性上，`packages/agent-mode/client.js` 2402 行与 5 个千行级 Host 文件、多个 130–268 行长函数、跨包重复小工具是主要维护成本。
+
+### 一、高优先级（建议真实任务试用与稳定发布前处理）
+
+#### P0-1. 缺 alpha.1 / R1 验收清单与 Windows CI 门禁
+
+- **位置**：`docs/acceptance-checklist.md:1-7`（227 行全属 v0.1.7 历史）；`.github/workflows/ci.yml:10-22`（仅 ubuntu-latest + `pnpm install --frozen-lockfile` + `pnpm run verify`）；`docs/multi-model-review.md:942,951`（远端 CI 未执行）。
+- **问题**：没有针对 R1 的可交接验收清单（`enableRouteAdvisor`/`enableReadonlyExecution` 开关、`presetToolFilter` 实际工具清单 `[]` / `read,glob,grep`、`snapshotRoot` 缺失/篡改、trace 状态与取消、GUI 与可逆性）；CI 不含 `smoke:capabilities`、staging 产物、Windows 矩阵或发布 job，而主要运行环境是 Windows DSH。
+- **建议**：新建 `docs/acceptance-checklist-alpha.md` 逐项覆盖上述路径；把 `smoke:capabilities` 纳入 `ci.yml` 并补跑一次远端 CI；增加 Windows job 验证大小写 env 冲突与 shell 模式。
+
+#### P0-2. staging 依赖完整性与外部 ACP 安全前提的显式暴露
+
+- **位置**：`packages/runtime-acp/package.json:30`（声明 `zod: ^4.6.6` 但源码零引用）；`scripts/stage-local-bundle.mjs:153-221,183-221`（仅复制 `@agentclientprotocol/sdk`，staged `node_modules` 无 zod；vendor/ 与 node_modules/ 双份复制并用两套依赖重写规则）；`packages/agent-delegation/src/index.ts:135`（`presetToolFilter` 只黑名单 `run_code`）；`CHANGELOG.md:38`、`packages/agents-bundle/release/README.md:36`。
+- **问题**：隐性缺依赖风险；且自定义 allow 规则理论上可放行 shell/写工具，而外部 ACP 原生权限本就无法由插件强制（`reject` 只是部署前提）。
+- **建议**：清理 `zod` 死依赖，在 `stageRuntimePackages` 增加已声明依赖的传递闭包校验；在 `apply()` / `execute_readonly_route` 激活前把 `boundary.permissionPolicy` 暴露到 UI 或要求显式确认；清理 `.tmp/r0-lab` 实验轨迹后再归档。
+
+#### P0-3. 版本/兼容性单一真源与跨 manifest 门禁
+
+- **位置**：`package.json:3` 与 11 个 workspace `package.json`；`scripts/compat-probe.mjs:7`（`expectedDsh`）；`pnpm-workspace.yaml:1-29`（28 条 rc.4 例外）；`packages/agents-bundle/test/release.test.mjs:56`；`packages/agent-tool-bridge/src/index.ts:296`（`serverInfo.version`）；`engines.node` 仅 6/12 声明。
+- **问题**：12 个 manifest 的 `0.2.0-alpha.1` 与 `engines.dsh` rc.4 目前一致（正面），但版本散落在 5+ 处硬编码，无自动一致性检查，下次 bump 易漏改。
+- **建议**：由根脚本生成或断言 `compat-probe.mjs`、`pnpm-workspace.yaml` 例外、`release.test.mjs`、`serverInfo.version`；在 `verify` 中加跨 12 manifest 的 version / `engines.dsh` / `engines.node` 一致性门禁。
+
+### 二、中优先级（正式发布与可维护性）
+
+#### P1-1. 根 README 瘦身与历史分层
+
+- **位置**：`README.md`（346 行、约 50 KB；`v0.1.3`–`v0.1.7` 章节占主体，`:30,32` 状态列仍写“v0.1.6 待本机验收”）；对比 `packages/agents-bundle/release/README.md`（38 行，结构清晰）。
+- **建议**：根 README 压至 ≤120 行，只保留当前方向、包表、安装与限制；v0.1.x 历史整体迁入 `docs/history/`，并以安装包 README 为产品门面。同步清理各包 README 的过期版本措辞。
+
+#### P1-2. 本地化与错误信息统一
+
+- **位置**：`packages/agent-mode/client.js:190-199`（仅 zh/en，其余 6 语言落英文）；composer 硬编码 `'Agent'/'Mode'/'Model'/'Effort'/'DSH preset'`（`:438,442,724,1071,1083,1203,1213`）；Host 错误全英文且 client 多处直接透传（`:1007,1344,1364,1540-1546`），仅 HTTP 405 被映射为重启提示（`:1530-1538`）；`scripts/stage-local-bundle.mjs:350`（staged 描述固定取 en.json，忽略 `release/locale/zh.json:4`）。
+- **建议**：Host 侧引入带 code 的本地化错误表，client 只按 code 取 `t()`；移除硬编码标签与原始异常透传；staged 描述按当前 locale 选择。
+
+#### P1-3. 降低 staging 与文档组合复杂度
+
+- **位置**：`scripts/stage-local-bundle.mjs:252-453`（515 行脚本，release/split 两模式、内容哈希、outRoot 边界、原子替换）；`subbundles.json` + `subbundles/<id>/bundle.json` + 两份 patch 三处元数据同步；`scripts/stage-local-bundle.mjs:248-250`、`packages/agents-bundle/test/bundle.test.mjs:32-68`（patch 内 `presetToolFilter` 只做行 id 去重与正则断言）。
+- **建议**：用一份生成的 `bundle-manifest.json` 派生 `subbundles.json`、`bundle.json` 与 `dsh.bundle.patch`，并加一键 `pnpm run stage:local` 自检；为 patch 增加权限白名单语义校验，替换脆弱的逐行 YAML 正则匹配。
+
+#### P1-4. 拆分巨型文件与长函数
+
+- **位置**：`packages/agent-mode/client.js`（2402 行，内联 CSS :201-343、zh/en 字典 :14-199、store/composer/Settings :505-2205；`SettingsAgents` 约 658 行 :1548-2205）；`packages/agent-delegation/src/index.ts:452-710`（`buildRouteExecutorTool` 258 行混合校验、provider 形状、预算、快照、activation、abort、trace）；`packages/runtime-llm/src/index.ts:743-1176`（`stream()` 268 行 + `initializeSession()` 166 行）；`packages/agent-catalog/src/service.ts`（1351 行）、`packages/runtime-acp/src/runtime.ts`（1212 行）、`packages/agent-tool-bridge/src/index.ts:276-544`（`startToolBridgeServer` 269 行）、`scripts/r1-evaluate.mjs`（864 行混合校验/评分/汇总/Markdown/CLI）。
+- **建议**：优先把 `buildRouteExecutorTool` 拆为校验、预算、快照、执行、trace 四个纯函数；`client.js` 按 locale/styles/composer/settings/store 分模块；`AgentRuntimeLlmAdapter.stream()` 与 `SettingsAgents` 表单/列表拆开。收益是负路径测试可直接针对子步骤。
+
+### 三、低优先级 / 观察项
+
+- **工具函数与测试 helper 重复**：`isRecord`/`errorMessage`/`readJson`/`truncate` 在 `agent-catalog/src/service.ts:88,448`、`runtime-llm/src/index.ts:541`、`agent-delegation/src/review.ts:73`、`agent-tool-bridge/src/index.ts:127,131`、`scripts/r1-evaluate.mjs:26,774`、`scripts/r1-collect-runs.mjs:9,350` 重复实现；fake 服务在 `catalog.test.mjs:16-74`、`plugin.test.mjs:9` 重复。
+- **测试可读性**：`bundle.test.mjs:32-68` 用正则逐行匹配 YAML，格式微调即脆断；`release.test.mjs:56` 缩进错位且硬编码版本；`scripts/workspace.mjs:53-62` 全包 `--test-isolation=none`。
+- **报告单位与版本注释**：`scripts/r1-evaluate.mjs:752-753` 精度/召回 delta 用 `signed()` 输出 `-0.2143`，而 `docs/execution-record-r1-iteration2.md:38` 表述为“-21.43 个百分点”，应以百分点呈现避免误读为 -0.21%；`agent-catalog/src/types.ts:50`（v0.1.2）、`skill-bridge.ts:339`（v0.1.5 API）注释过期。
+- **命名与推送状态**：包名并存 `dsh-agent-runtime` 与 `dsh-runtime-acp`/`dsh-runtime-llm` 两套词序；导出 `name='agent-delegation'` 而 patch 写 `dsh-agent-delegation`；`docs/next-version-plan.md:47`“已同步到远端跟踪引用”与 `CHANGELOG.md:40`、`direction.md:80`、`roadmap.md:120`“未推送远端”表述易混淆，建议改为“仅更新本地远端跟踪引用”。
+- **traceId 生成时机**：`packages/agent-delegation/src/index.ts:531-553` 的 `finalizeTrace()` 每次调用新生成 `randomUUID()`；当前成功/失败分支各调用一次尚无损，但中止路径若复用会导致同一执行出现不同 traceId，建议提到 execute 开始处生成一次。
+
+### 四、正面确认（本轮验证成立）
+
+- 关键不变量注释质量高：`agent-delegation/src/safety.ts:1-6`、`routing.ts:1-9`、`scripts/build-manifest.mjs:11-16`、`stage-local-bundle.mjs:14-25`。
+- 测试用 `node:test` 且用例名描述行为，`catalog.test.mjs:86-123` 有共享 setup；静态统计 164 个 `test(` 与 `README.md:150` 一致。
+- 12 个 manifest 的版本（`0.2.0-alpha.1`）与 `engines.dsh` 基线一致；staging 具备内容哈希 manifest、原子替换与 outRoot 边界校验。
+- 文档纪律与披露诚实：`docs/README.md:19` 明确「规范优先级：方向 > 路线图/设计 > 历史文档」「代码说明现在实现了什么」；`docs/execution-record-r1-iteration2.md:38` 如实记录加固后配对 smoke 对 routed 不利。
+- 安全边界设计正确：只读桥 loopback + 随机 token + 1 MiB/并发/超时/取消与错误泛化、`secretEnv` fail-closed 不回显密钥、`presetToolFilter` 经 `ctx.tools.restrict`、快照逐次 lstat/native realpath 复验。
+
+### 五、处置建议汇总（按顺序）
+
+1. 新建 `docs/acceptance-checklist-alpha.md`，把 `smoke:capabilities` 纳入 CI 并补跑远端 CI、补 Windows job（P0-1）。
+2. 清理 `zod` 死依赖、加 staging 依赖传递闭包校验、激活前显式暴露外部 ACP 权限边界并清理 `.tmp/r0-lab`（P0-2）。
+3. 建版本/兼容性单一真源与跨 12 manifest 一致性门禁（P0-3）。
+4. 根 README 压至 ≤120 行，历史迁入 `docs/history/`；Host 错误改为带 code 的本地化表（P1-1、P1-2）。
+5. 用单一生成清单派生组合元数据；拆 `buildRouteExecutorTool`、`stream()`、`SettingsAgents` 与 `client.js`（P1-3、P1-4）。
+6. 按低优先级清单统一工具函数、测试 helper、报告单位与命名，清理过期注释（三）。
+
+### 六、事实不一致 / 可疑缺陷清单
+
+1. **未使用且未打包的依赖**：`packages/runtime-acp/package.json:30` 声明 `zod: ^4.6.6`，源码零引用且 staging 未复制。
+2. **SDK 版本文档错**：`packages/runtime-acp/README.md:3` 写 `v1`，实际 `^2.15.0`（同包 `package.json:28`、`compat-probe.mjs:37-39`）。
+3. **同文件自相矛盾**：`packages/agent-mode/README.md:22` vs `:42-43`（secretEnv 不可编辑/桥仅两档 vs 已支持 secretEnv 与 `context` 三档）。
+4. **加固状态漂移**：`packages/agent-delegation/README.md:74-78` 暗示七审加固待做，而 `CHANGELOG.md:44-45` 与 `docs/multi-model-review.md:923-951` 已标 Q1–Q15 FIXED。
+5. **报告 delta 单位混用**：`scripts/r1-evaluate.mjs:752-753` 输出 `-0.2143`（`docs/evidence/r1-alpha1-post-hardening/report.md:24`），而 `docs/execution-record-r1-iteration2.md:38` 写“-21.43 个百分点”。
+6. **推送状态歧义**：`docs/next-version-plan.md:47` vs `CHANGELOG.md:40`、`direction.md:80`、`roadmap.md:120`、`multi-model-review.md:925`。
+7. **中文描述不生效**：`scripts/stage-local-bundle.mjs:350` 仅用 en.json 写入 `package.json` 描述，忽略 `packages/agents-bundle/release/locale/zh.json:4`。
+8. **traceId 生成时机**：`packages/agent-delegation/src/index.ts:531-553` `finalizeTrace()` 每次生成新 `randomUUID()`。
+9. **状态列过期**：根 `README.md:30,32` 仍写“v0.1.6 待本机验收”，而 v0.1.6 已是历史基线。
