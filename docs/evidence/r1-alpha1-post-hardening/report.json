@@ -1,8 +1,64 @@
 {
   "schema": 1,
   "packId": "r1-alpha1-post-hardening-20261223",
-  "title": "Post-hardening v0.2.0-alpha.1 routed real-model smoke (synthetic lab tasks; candidate arm only)",
+  "title": "Post-hardening v0.2.0-alpha.1 real-model smoke: routed vs fixed single-agent baseline (synthetic lab tasks)",
   "arms": [
+    {
+      "id": "fixed",
+      "role": "baseline",
+      "label": "Fixed single-agent DSH baseline",
+      "description": "Direct main Agent completes each task without route/delegation; the fixed baseline model and tool surface are broader than the routed reviewer presets.",
+      "executor": "DSH headless base profile; fixed opencode-go/deepseek-v4.1-flash; standard base tools; no agent-delegation bundle",
+      "tasks": 3,
+      "statuses": {
+        "completed": 3,
+        "failed": 0,
+        "refused": 0,
+        "aborted": 0,
+        "missing": 0
+      },
+      "quality": {
+        "scoredTasks": 3,
+        "seeds": 11,
+        "truePositives": 11,
+        "falsePositives": 0,
+        "falseNegatives": 0,
+        "precision": 1,
+        "recall": 1,
+        "hostValidatedTasks": 0,
+        "unvalidatedTasks": 2,
+        "invalidCandidates": 0,
+        "rejectedFindings": 0,
+        "invalidOutputTasks": 0,
+        "manualTasks": 0,
+        "incompleteTasks": 0
+      },
+      "timing": {
+        "elapsedSamples": 3,
+        "meanElapsedMs": 22336.7,
+        "medianElapsedMs": 14718,
+        "traceElapsedSamples": 0,
+        "meanTraceElapsedMs": null,
+        "overheadProxySamples": 0,
+        "meanOverheadProxyMs": null
+      },
+      "usage": {
+        "tokenSamples": 3,
+        "missingTokenSamples": 0,
+        "totalTokens": 45215,
+        "meanTokens": 15071.67,
+        "costSamples": 0,
+        "totalCostUsd": null,
+        "sources": [
+          "dsh-session-log:main-only"
+        ]
+      },
+      "observations": {
+        "traceRuns": 0,
+        "snapshotChanged": 0,
+        "externalBoundaryUnverified": 0
+      }
+    },
     {
       "id": "routed",
       "role": "candidate",
@@ -60,7 +116,85 @@
       }
     }
   ],
-  "comparisons": [],
+  "comparisons": [
+    {
+      "candidate": "routed",
+      "baseline": "fixed",
+      "scheduledTasks": 3,
+      "unpairedTasks": 0,
+      "statusDelta": {
+        "completed": {
+          "candidate": 3,
+          "baseline": 3,
+          "delta": 0
+        },
+        "failed": {
+          "candidate": 0,
+          "baseline": 0,
+          "delta": 0
+        },
+        "refused": {
+          "candidate": 0,
+          "baseline": 0,
+          "delta": 0
+        },
+        "aborted": {
+          "candidate": 0,
+          "baseline": 0,
+          "delta": 0
+        },
+        "missing": {
+          "candidate": 0,
+          "baseline": 0,
+          "delta": 0
+        }
+      },
+      "quality": {
+        "pairedTasks": 3,
+        "candidate": {
+          "truePositives": 11,
+          "falsePositives": 3,
+          "falseNegatives": 0,
+          "precision": 0.7857,
+          "recall": 1
+        },
+        "baseline": {
+          "truePositives": 11,
+          "falsePositives": 0,
+          "falseNegatives": 0,
+          "precision": 1,
+          "recall": 1
+        },
+        "delta": {
+          "truePositives": 0,
+          "falsePositives": 3,
+          "falseNegatives": 0,
+          "precision": -0.2143,
+          "recall": 0
+        }
+      },
+      "elapsed": {
+        "pairs": 3,
+        "candidateMeanMs": 32180.3,
+        "baselineMeanMs": 22336.7,
+        "deltaMeanMs": 9843.7
+      },
+      "tokens": {
+        "pairs": 2,
+        "candidateTotalTokens": 45766,
+        "baselineTotalTokens": 24228,
+        "deltaTotalTokens": 21538,
+        "deltaMeanTokens": 10769
+      },
+      "cost": {
+        "pairs": 0,
+        "candidateTotalUsd": null,
+        "baselineTotalUsd": null,
+        "deltaTotalUsd": null
+      },
+      "deltaConvention": "candidate - baseline"
+    }
+  ],
   "tasks": [
     {
       "id": "spec-b2",
@@ -69,6 +203,30 @@
       "priority": "balanced",
       "scoring": "conflicts",
       "arms": {
+        "fixed": {
+          "status": "completed",
+          "quality": {
+            "kind": "conflicts",
+            "scored": true,
+            "seeds": 5,
+            "truePositives": 5,
+            "falsePositives": 0,
+            "falseNegatives": 0,
+            "matchedSeeds": [
+              "C1",
+              "C3",
+              "C4",
+              "C5",
+              "C6"
+            ],
+            "missedSeeds": [],
+            "invalidCandidates": 0,
+            "precision": 1,
+            "recall": 1
+          },
+          "elapsedMs": 14718,
+          "tokens": 8367
+        },
         "routed": {
           "status": "completed",
           "quality": {
@@ -103,6 +261,33 @@
       "priority": "balanced",
       "scoring": "findings",
       "arms": {
+        "fixed": {
+          "status": "completed",
+          "quality": {
+            "kind": "findings",
+            "scored": true,
+            "seeds": 5,
+            "truePositives": 5,
+            "falsePositives": 0,
+            "falseNegatives": 0,
+            "matchedSeeds": [
+              "F1",
+              "F2",
+              "F3",
+              "F4",
+              "F5"
+            ],
+            "missedSeeds": [],
+            "invalidCandidates": 0,
+            "rejectedFindings": 0,
+            "hostValidated": false,
+            "unvalidated": true,
+            "precision": 1,
+            "recall": 1
+          },
+          "elapsedMs": 38931,
+          "tokens": 20987
+        },
         "routed": {
           "status": "completed",
           "quality": {
@@ -139,6 +324,29 @@
       "priority": "balanced",
       "scoring": "findings",
       "arms": {
+        "fixed": {
+          "status": "completed",
+          "quality": {
+            "kind": "findings",
+            "scored": true,
+            "seeds": 1,
+            "truePositives": 1,
+            "falsePositives": 0,
+            "falseNegatives": 0,
+            "matchedSeeds": [
+              "F1"
+            ],
+            "missedSeeds": [],
+            "invalidCandidates": 0,
+            "rejectedFindings": 0,
+            "hostValidated": false,
+            "unvalidated": true,
+            "precision": 1,
+            "recall": 1
+          },
+          "elapsedMs": 13361,
+          "tokens": 15861
+        },
         "routed": {
           "status": "completed",
           "quality": {

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  collectDirectRuns,
   collectRunsFromSessions,
   loadTaskPrompts,
 } from '../../../scripts/r1-collect-runs.mjs'
@@ -240,6 +241,93 @@ test('collectRunsFromSessions records failed/refused envelopes and rejects undec
   assert.equal(summary.unparseableResults, 1)
   assert.throws(
     () => collectRunsFromSessions(pack, [], { armId: 'not-declared', promptTexts: prompts }),
+    /not declared by the pack/,
+  )
+})
+
+test('collectDirectRuns takes final assistant text and main-only usage from manifest-named sessions', () => {
+  const pack = collectorPack()
+  const sessions = [
+    {
+      id: 'session-direct',
+      mtimeMs: 50,
+      events: [
+        {
+          type: 'assistant/message',
+          data: {
+            message: { content: [{ type: 'text', text: 'Let me inspect the files.' }, { type: 'tool-call' }] },
+            usage: { totalTokens: 40 },
+          },
+        },
+        {
+          type: 'assistant/message',
+          data: {
+            message: { content: [{ type: 'text', text: '{"findings":[]}' }] },
+            usage: { totalTokens: 10 },
+          },
+        },
+      ],
+    },
+    {
+      id: 'session-exit',
+      mtimeMs: 60,
+      events: [
+        {
+          type: 'assistant/message',
+          data: {
+            message: { content: [{ type: 'text', text: 'partial output' }] },
+            usage: { totalTokens: 7 },
+          },
+        },
+      ],
+    },
+  ]
+  const { document, summary } = collectDirectRuns(pack, sessions, {
+    armId: 'fixed',
+    entries: [
+      { taskId: 'review', sessionId: 'session-direct', elapsedMs: 900 },
+      { taskId: 'spec', sessionId: 'session-exit', exitCode: 2 },
+    ],
+  })
+  const review = document.runs.find((run) => run.taskId === 'review')
+  assert.deepEqual(review, {
+    taskId: 'review',
+    armId: 'fixed',
+    status: 'completed',
+    output: '{"findings":[]}',
+    elapsedMs: 900,
+    usage: { totalTokens: 50, source: 'dsh-session-log:main-only' },
+  })
+  const failed = document.runs.find((run) => run.taskId === 'spec')
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.output, 'partial output')
+  assert.equal(failed.error.code, 'DSH_EXIT_2')
+  assert.equal(failed.usage.totalTokens, 7)
+  assert.deepEqual(summary, {
+    entries: 2,
+    matchedTasks: 2,
+    tasksInPack: 3,
+    missingTasks: ['external'],
+  })
+  assert.throws(
+    () => collectDirectRuns(pack, sessions, {
+      armId: 'fixed',
+      entries: [
+        { taskId: 'review', sessionId: 'session-direct' },
+        { taskId: 'review', sessionId: 'session-direct' },
+      ],
+    }),
+    /duplicate direct entry/,
+  )
+  assert.throws(
+    () => collectDirectRuns(pack, sessions, {
+      armId: 'fixed',
+      entries: [{ taskId: 'review', sessionId: 'absent' }],
+    }),
+    /unknown sessionId/,
+  )
+  assert.throws(
+    () => collectDirectRuns(pack, sessions, { armId: 'not-declared', entries: [] }),
     /not declared by the pack/,
   )
 })

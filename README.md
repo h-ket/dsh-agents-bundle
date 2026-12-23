@@ -147,7 +147,7 @@ node scripts/smoke-capabilities.mjs # M5：mock ACP Agent + 真桥 + 真 SDK 的
 - `dsh-agent-mode`：客户端 bundle 语法、slot/settings 注册、catalog 派生逻辑、catalog store、草稿保留、环境变量/shell/工具桥表单、locale 键 parity、错误映射和 face 服务委托。
 - `dsh-agents-bundle`：bundle 清单、patch、发布组合（`core` / `agent-deveco` 子 bundle）与开发 split 模式。
 
-当前开发分支 `r1/alpha-2`：**163 个测试通过**（发布基线 `0.2.0-alpha.1` 为 155；新增 5 个 R1 评测协议测试与 3 个会话采集器测试）。另运行 1 个兼容探针与常驻能力冒烟脚本；完整数字以 `node scripts/workspace.mjs verify` 为准。七审 Q1–Q15 的修复与仍存限制见 `docs/multi-model-review.md` 的七审处置记录。
+当前开发分支 `r1/alpha-2`：**164 个测试通过**（发布基线 `0.2.0-alpha.1` 为 155；新增 5 个 R1 评测协议测试、3 个会话采集器测试与 1 个直接基线采集测试）。另运行 1 个兼容探针与常驻能力冒烟脚本；完整数字以 `node scripts/workspace.mjs verify` 为准。七审 Q1–Q15 的修复与仍存限制见 `docs/multi-model-review.md` 的七审处置记录。
 
 ## 本地安装到 DSH
 

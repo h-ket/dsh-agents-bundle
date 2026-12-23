@@ -262,6 +262,91 @@ export function collectRunsFromSessions(pack, sessions, options) {
   }
 }
 
+function finalAssistantText(session) {
+  let text
+  for (const event of session.events) {
+    if (event.type !== 'assistant/message') continue
+    const content = event.data?.message?.content
+    if (!Array.isArray(content)) continue
+    const candidate = content
+      .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+      .map((block) => block.text)
+      .join('\n')
+      .trim()
+    if (candidate.length > 0) text = candidate
+  }
+  return text
+}
+
+/**
+ * Build runs for an arm that ran directly as a DSH main session without
+ * execute_readonly_route. The manifest must identify the session directory id
+ * and measured outer elapsed time for each task; no output or usage is invented.
+ */
+export function collectDirectRuns(pack, sessions, options) {
+  validateTaskPack(pack)
+  const armId = options?.armId
+  if (!pack.arms.some((arm) => arm.id === armId)) {
+    throw new Error(`arm ${JSON.stringify(armId)} is not declared by the pack`)
+  }
+  const entries = options?.entries
+  if (!Array.isArray(entries)) throw new Error('direct collector requires an entries array')
+  const taskIds = new Set(pack.tasks.map((task) => task.id))
+  const byId = new Map(sessions.map((session) => [session.id, session]))
+  const seen = new Set()
+  const runs = []
+  for (const [index, entry] of entries.entries()) {
+    if (!isRecord(entry)) throw new Error(`direct entry ${index} must be an object`)
+    if (typeof entry.taskId !== 'string' || !taskIds.has(entry.taskId)) {
+      throw new Error(`direct entry ${index} references unknown taskId`)
+    }
+    if (seen.has(entry.taskId)) throw new Error(`duplicate direct entry for task ${entry.taskId}`)
+    seen.add(entry.taskId)
+    if (typeof entry.sessionId !== 'string' || entry.sessionId.length === 0) {
+      throw new Error(`direct entry ${index}.sessionId must be a non-empty string`)
+    }
+    if (entry.exitCode !== undefined && !Number.isInteger(entry.exitCode)) {
+      throw new Error(`direct entry ${index}.exitCode must be an integer`)
+    }
+    if (entry.elapsedMs !== undefined && (!Number.isFinite(entry.elapsedMs) || entry.elapsedMs < 0)) {
+      throw new Error(`direct entry ${index}.elapsedMs must be a non-negative finite number`)
+    }
+    const session = byId.get(entry.sessionId)
+    if (session === undefined) throw new Error(`direct entry ${entry.taskId} references unknown sessionId ${entry.sessionId}`)
+    const output = finalAssistantText(session)
+    const usageTotalTokens = usageTotal(session)
+    const exitCode = entry.exitCode ?? 0
+    const base = {
+      taskId: entry.taskId,
+      armId,
+      ...(entry.elapsedMs === undefined ? {} : { elapsedMs: entry.elapsedMs }),
+      ...(usageTotalTokens === undefined ? {} : {
+        usage: { totalTokens: usageTotalTokens, source: 'dsh-session-log:main-only' },
+      }),
+    }
+    if (exitCode !== 0 || output === undefined) {
+      runs.push({
+        ...base,
+        status: 'failed',
+        ...(output === undefined ? {} : { output }),
+        error: { code: exitCode !== 0 ? `DSH_EXIT_${exitCode}` : 'DIRECT_OUTPUT_MISSING' },
+      })
+    } else {
+      runs.push({ ...base, status: 'completed', output })
+    }
+  }
+  const document = validateRunsDocument(pack, { schema: 1, packId: pack.packId, runs })
+  return {
+    document,
+    summary: {
+      entries: entries.length,
+      matchedTasks: runs.length,
+      tasksInPack: pack.tasks.length,
+      missingTasks: pack.tasks.filter((task) => !seen.has(task.id)).map((task) => task.id),
+    },
+  }
+}
+
 function readJson(path, label) {
   try {
     return JSON.parse(readFileSync(path, 'utf8'))
@@ -272,13 +357,16 @@ function readJson(path, label) {
 
 function parseCli(argv) {
   const [command, ...rest] = argv
-  if (command !== 'collect') {
-    throw new Error('usage: node scripts/r1-collect-runs.mjs collect --pack <file> --sessions <dir> --arm <armId> --out <file> [--timing <file>]')
+  if (!['collect', 'collect-direct'].includes(command)) {
+    throw new Error('usage: node scripts/r1-collect-runs.mjs collect --pack <file> --sessions <dir> --arm <armId> --out <file> [--timing <file>] [--prompt-var name=value]... | collect-direct --pack <file> --sessions <dir> --arm <armId> --manifest <file> --out <file>')
   }
   const options = {}
+  const allowed = command === 'collect'
+    ? ['--pack', '--sessions', '--arm', '--out', '--timing', '--prompt-var']
+    : ['--pack', '--sessions', '--arm', '--manifest', '--out']
   for (let index = 0; index < rest.length; index += 1) {
     const flag = rest[index]
-    if (!['--pack', '--sessions', '--arm', '--out', '--timing', '--prompt-var'].includes(flag)) {
+    if (!allowed.includes(flag)) {
       throw new Error(`unknown argument ${flag}`)
     }
     const value = rest[index + 1]
@@ -293,10 +381,13 @@ function parseCli(argv) {
     }
     index += 1
   }
-  for (const required of ['pack', 'sessions', 'arm', 'out']) {
+  const requiredFlags = command === 'collect'
+    ? ['pack', 'sessions', 'arm', 'out']
+    : ['pack', 'sessions', 'arm', 'manifest', 'out']
+  for (const required of requiredFlags) {
     if (options[required] === undefined) throw new Error(`collect requires --${required}`)
   }
-  return options
+  return { command, ...options }
 }
 
 export async function runCli(argv) {
@@ -304,6 +395,19 @@ export async function runCli(argv) {
   const packPath = resolve(options.pack)
   const pack = readJson(packPath, 'pack')
   validateTaskPack(pack)
+  if (options.command === 'collect-direct') {
+    const manifest = readJson(resolve(options.manifest), 'manifest')
+    if (!isRecord(manifest) || !Array.isArray(manifest.entries)) {
+      throw new Error('manifest must be an object with an entries array')
+    }
+    const { document, summary } = collectDirectRuns(pack, readSessionDirectory(resolve(options.sessions)), {
+      armId: options.arm,
+      entries: manifest.entries,
+    })
+    writeFileSync(resolve(options.out), `${JSON.stringify(document, null, 2)}\n`, 'utf8')
+    console.log(JSON.stringify(summary, null, 2))
+    return
+  }
   const prompts = loadTaskPrompts(pack, packPath, readFileSync, options.promptVars ?? {})
   const timing = options.timing === undefined ? {} : readJson(resolve(options.timing), 'timing')
   if (!isRecord(timing)) throw new Error('timing file must be a JSON object keyed by task id')

@@ -121,3 +121,16 @@ node scripts/r1-collect-runs.mjs collect --pack <pack.json> \
 - usage 只在**本地 DSH spawn** 且能同时读到该主会话与子会话（按 `childId` 对应目录）的 assistant usage 时写入 `{totalTokens, source: "dsh-session-log:main+child"}`。外部 ACP 或缺失子会话时**留空**，不把主循环 token 当成整次运行用量。
 - `--timing <timing.json>` 是可选的 `{ [taskId]: elapsedMs }` 外层墙钟耗时映射（由运行驱动测量，包含主循环开销）；采集器不会自行猜测耗时。真实运行驱动仍负责隔离 profile、凭据和临时文件清理。
 - 采集前/后应删除临时 `DSH_HOME`；采集器按协议校验输出（未知 arm、坏字段等直接失败）。采集器不是脱敏器：输出/`validation` 含模型原文，只应用于受控/合成任务并人工检查后提交。
+
+### 直接固定基线的采集：`collect-direct`
+
+```sh
+node scripts/r1-collect-runs.mjs collect-direct --pack <pack.json> \
+  --sessions <isolated-dsh-home>/sessions --arm <baselineArmId> \
+  --manifest <manifest.json> --out <runs-fixed.json>
+```
+
+- 用于不经过 `execute_readonly_route`、直接以 DSH 主会话运行的固定基线；manifest 是 `{entries:[{taskId, sessionId, exitCode?, elapsedMs?}]}`。`sessionId` 是隔离 DSH 主会话目录名（`session-…`，只含本地随机 id），不可重复 taskId/未知 session/未知 task/坏的 exitCode 或耗时直接失败。
+- 输出取该主会话最后一条非空 assistant 文本（`output`）；usage 取该会话全部 assistant usage 合计，来源明确写 `dsh-session-log:main-only`；**不存在**子 Agent/外部用量时才是真正总量。非零 exitCode 或缺失输出记 `failed`（`DSH_EXIT_<code>` / `DIRECT_OUTPUT_MISSING`），其它 fail 不插补 usage。
+- 这是 lab 运行记录，不是安全隔离：直接基线 profile 应是不装委托插件、权限按需配置的隔离环境；基线输出没有宿主 findings validation（报告标 `unvalidated`）和 trace snapshot/boundary 证据，不能把“解析出 JSON”当作被宿主接受。
+- 不按 prompt 自动匹配直接会话，必须由运行器提供 session manifest；manifest 中的 `elapsedMs` 是外层实测，不写 trace，以避免伪造。基线工具面/权限差异必须在结论中披露，不能视作纯模型效应。

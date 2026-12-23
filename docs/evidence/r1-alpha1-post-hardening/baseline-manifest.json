@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "elapsedMs": 14718,
+      "exitCode": 0,
+      "taskId": "spec-b2",
+      "sessionId": "session-7e70718d-f598-4035-a78c-aa627da7db2e"
+    },
+    {
+      "elapsedMs": 38931,
+      "exitCode": 0,
+      "taskId": "c1-compact",
+      "sessionId": "session-9cb3bd68-d718-4f21-83ff-7d07084f0f95"
+    },
+    {
+      "elapsedMs": 13361,
+      "exitCode": 0,
+      "taskId": "tokenbucket-dense",
+      "sessionId": "session-5e56de8c-2cc0-47e9-8254-58db72f31476"
+    }
+  ]
+}

@@ -1,8 +1,15 @@
 {
   "schema": 1,
   "packId": "r1-alpha1-post-hardening-20261223",
-  "title": "Post-hardening v0.2.0-alpha.1 routed real-model smoke (synthetic lab tasks; candidate arm only)",
+  "title": "Post-hardening v0.2.0-alpha.1 real-model smoke: routed vs fixed single-agent baseline (synthetic lab tasks)",
   "arms": [
+    {
+      "id": "fixed",
+      "role": "baseline",
+      "label": "Fixed single-agent DSH baseline",
+      "executor": "DSH headless base profile; fixed opencode-go/deepseek-v4.1-flash; standard base tools; no agent-delegation bundle",
+      "description": "Direct main Agent completes each task without route/delegation; the fixed baseline model and tool surface are broader than the routed reviewer presets."
+    },
     {
       "id": "routed",
       "role": "candidate",
