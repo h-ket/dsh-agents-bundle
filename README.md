@@ -148,7 +148,7 @@ node scripts/smoke-capabilities.mjs # M5：mock ACP Agent + 真桥 + 真 SDK 的
 - `dsh-agent-mode`：客户端 bundle 语法、slot/settings 注册、catalog 派生逻辑、catalog store、草稿保留、环境变量/shell/工具桥表单、locale 键 parity、错误映射和 face 服务委托。
 - `dsh-agents-bundle`：bundle 清单、patch、发布组合（`core` / `agent-deveco` 子 bundle）、开发 split 模式、项目元数据门禁与 staged 依赖闭包校验。
 
-当前开发分支 `r1/alpha-2`（版本 `0.2.0-alpha.2`）：**169 个测试通过**（发布基线 `0.2.0-alpha.1` 为 155；新增 R1 评测/采集/元数据/依赖闭包/外部权限前提等回归）。另运行 metadata 门禁、1 个兼容探针与常驻能力冒烟脚本；完整数字以 `node scripts/workspace.mjs verify` 为准。七审 Q1–Q15 与八审 P0 的修复和仍存限制见 `docs/multi-model-review.md` 七审处置记录与 `docs/execution-record-review-p0.md`。
+本地主线分支 `main`（版本 `0.2.0-alpha.2`；领先 `origin/main` 9 个提交，待推送）：**169 个测试通过**（发布基线 `0.2.0-alpha.1` 为 155；新增 R1 评测/采集/元数据/依赖闭包/外部权限前提等回归）。本地 `main` 已从旧 v0.1.7 快进到当前 R1 alpha.2 开发线，原开发分支 `r1/alpha-2` 快进合入后删除；远端 `origin/main` 仍在 v0.1.7。另运行 metadata 门禁、1 个兼容探针与常驻能力冒烟脚本；完整数字以 `node scripts/workspace.mjs verify` 为准。七审 Q1–Q15 与八审 P0 的修复和仍存限制见 `docs/multi-model-review.md` 七审处置记录与 `docs/execution-record-review-p0.md`。
 
 ## 本地安装到 DSH
 
