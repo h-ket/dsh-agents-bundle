@@ -1,6 +1,6 @@
 # DSH Agents architecture
 
-> **Fork 后状态（2026-12-19）：v0.1.x 实现架构的历史记录。** 下文“目标”、分层、v0.1.7 状态描述、旧“下一步顺序”和“生态参照”保留当时的技术事实与判断，但不再自动代表本 fork 的后续目标。新方向见[方向基线](direction.md)、[路线图](roadmap.md)与[受管委托运行时设计](design/governed-delegation.md)。尤其是：`runtime-llm` 等单 Agent 资产保留为基线，但“更多原生工具卡/团队桥以突破 provider seam”不是当前主线；新路线先验证 DSH 主 Agent 下的受管委托闭环，并按证据决定形态。架构记录中的已实现能力仍以源码、测试与 [v0.1.7 验收清单](acceptance-checklist.md)为准。
+> **Fork 后状态（2026-12-23 校订）：v0.1.x 实现架构的历史记录。** 下文“目标”、分层、v0.1.7 状态描述、旧“下一步顺序”和“生态参照”保留当时的技术事实与判断，但不再自动代表本 fork 的后续目标。当前方向为**统一主体下的动态多 Agent 工作流优化**，见[方向基线](direction.md)、[路线图](roadmap.md)、[R1 路由设计](design/workflow-routing.md)与[七审处置记录](multi-model-review.md)；当前版本为 `0.2.0-alpha.1` 实验预发布（v0.1.7 是前一内部检查点，不是稳定发布）。`runtime-llm` 等单 Agent 资产保留为基线，旧“更多原生工具卡/团队桥”不是当前主线；历史实现状态以源码、测试与 [v0.1.7 验收清单](acceptance-checklist.md)为准。
 
 ## 目标
 

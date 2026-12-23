@@ -1,17 +1,17 @@
 # dsh-agents-bundle
 
-> **Fork 方向状态（2026-12-19）**<br>
-> 本 fork 的后续主线是**受管委托与可收放的外部自治**：让以 DSH 为代表的统一主体，把边界清楚的真实任务委托给保留自主循环的外部 Agent，再按契约收回、验收和集成成果。它不再以接入更多 Agent 或把所有外部 Agent 做成原生团队成员为战略中心。<br>
-> 规范入口：[方向](docs/direction.md) · [路线图](docs/roadmap.md) · [受管委托运行时设计](docs/design/governed-delegation.md) · [文档索引](docs/README.md)。<br>
-> 当前可运行代码仍是 **v0.1.7**；下方是已实现基线和历史说明，不代表新路线已经实现。与旧展望冲突时，以新方向文档为准。
+> **Fork 方向状态（2026-12-22）**<br>
+> 本 fork 的后续方向是**统一主体下的动态多 Agent 工作流优化**：DSH 主 Agent 持有目标、预算、审批与最终验收；根据任务结构和运行时状态动态选择单 Agent、工具、不同模型的本地子 Agent 或受控外部 ACP 执行者。约束稳定，路径不预先固定。<br>
+> 规范入口：[方向](docs/direction.md) · [路线图](docs/roadmap.md) · [R1 路由设计](docs/design/workflow-routing.md) · [R0 执行记录](docs/execution-record-r0-workflow-validation.md) · [文档索引](docs/README.md)。<br>
+> 当前版本为 **v0.2.0-alpha.1 实验预发布**（2026-12-23）：R1 只读路由/薄执行器、两个最小能力 Agent Preset 与宿主工具限制已完成单元测试和隔离真实模型 smoke。真实任务需求/稳定净收益未证明；下方为 v0.1.7 及以前基线和历史说明，与旧展望冲突时以新方向文档为准。
 
 个人实验项目。原路线从已安装的 DevEco Code 开始验证 ACP 单 Agent 接入与通用底座；这些实现、测试和可逆性资产仍是新主线的基线，但不再决定后续产品形态。质量仍较粗糙，不建议在生产环境使用，本仓库主要用于记录架构演进与开发实验。
 
 **v0.1.7 已实现的定位（历史基线）**：让 DSH 成为 Agent 宿主和编排层，外部 ACP Agent 可作为当前会话的运行时，保留自己的模型、工具、skills 和登录状态；DSH 管理会话、审批、展示和持久恢复。按新方向，这一“外部 Agent 直接当主模型/模式”的能力保留为单 Agent 直接模式，不再是多 Agent 主线。
 
-当前版本：**v0.1.7**（内部开发检查点，不是正式发布版本）。本版是原路线的“单 Agent 能力收束版”：只读 capability bridge 增加技能 + 当前 Goal 上下文模式，支持基于 DSH `ctx.credentials` 的密钥环境引用，加入 ACP `session/list` 非破坏性会话核对与 `acp-backend` 生命周期补强。原计划的后续“封版 → v0.2 原生深度/多 Agent”已被本 fork 的新[路线图](docs/roadmap.md)取代；v0.1.8 仅保留为可选的基线收尾。完整版本说明见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本：**v0.2.0-alpha.1**（实验性预发布，不是稳定版）。首个按新方向交付的 R1 检查点；v0.1.7 是前一实现基线（单 Agent 能力收束）。新版本的 R1 只读路由、薄执行器、最小预设与真实 smoke 详见 [CHANGELOG.md](CHANGELOG.md) 与 [R1 执行记录](docs/execution-record-r1-iteration1.md)；真实需求/稳定收益未证明，勿用于生产承诺。
 
-兼容性基线：DSH `>=0.3.0-rc.1 <0.4.0-0`，Node.js `>=24.0.0`；本机开发与验收基线为 DSH 0.3.0-rc.3（已确认 v0.1.3 的插件行与客户端 slots 在 rc.3 正常加载）。
+兼容性基线：DSH `>=0.3.0-rc.4 <0.4.0-0`，Node.js `>=24.0.0`；根、11 个 workspace 包与 staged bundle 均要求 rc.4（历史 v0.1.7 检查点发布基线为 rc.3）。`compat:probe` 对 rc.4 的 scoped `ctx.tools.restrict`、`getProvider/startActivation`、Agent Preset、persona、tool-fs 契约做源码断言；未提供 `DSH_INSTALL_DIR` 时明确输出 NOT VERIFIED，不把 dev 包检查冒充运行时验证。
 
 本仓库是作者个人使用的实验记录，不是稳定发布版；接口、UI 覆盖和兼容范围仍可能变化，GitHub 主要用于版本留档。
 
@@ -23,6 +23,7 @@
 | `dsh-agent-tool-bridge` | 通用按会话只读 capability bridge：仅回环 HTTP endpoint + 随机 token，提供通用只读工具注册；skills adapter 暴露 `skills_list`/`skills_load`；含并发/超时/取消/错误卫生；无 DSH/DevEco 硬编码 | 协议、认证、边界、超时/取消、关闭、截断与错误路径可测试 |
 | `dsh-runtime-acp` | 通用 ACP 客户端适配器：stdio 传输（支持每进程 spawn 的 `envProvider`）、会话创建/恢复/可选 `session/list`、轮级事件自愈、连接死亡重连重挂、能力门控（`mcpCapabilities`/image/resume/load）、模式/模型/effort config option、审批、取消、session 级 `mcpServers` 透传 | 可测试（含能力矩阵）；真实 DevEco 已联调 MCP 工具与 `session/close` 后恢复 |
 | `dsh-runtime-llm` | 把 `AgentRuntime` 注册为 DSH LLM provider：多路由共享会话、流式文本/推理、模型/思考档位切换、初始化占位与释放竞态防护、会话绑定与指令去重持久化、上下文容量、权限桥、按会话 MCP server 解析、`RUNTIME_*` 错误码归一 | 可测试（含真实 `LlmRuntime`） |
+| `dsh-agent-delegation` | 实验性 R1 只读路由/薄执行器、严格 findings 校验、snapshot 复验、provider 能力校验、统一 trace、出站脱敏与 `presetToolFilter` 工具限制；三个执行工具默认关闭 | 静态/负路径/隔离真实 smoke 可测试；非稳定版，真实需求/收益未证明 |
 | `dsh-agent-catalog` | Agent 定义与 catalog 核心：协议 backend 接口、可注入运行时工厂的 ACP backend、模式→provider 路由、生命周期、设置页 RPC、串行可合并配置写、`storageDomain` 会话绑定与指令去重、DSH skills/Goal 只读桥接线与清理、`secretEnv` 凭据引用解析 | 激活/探测/保存/删除/种入/重置/并发写/桥生命周期/凭据引用可测试 |
 | `dsh-agent-deveco` | DevEco Agent 包：提供名称、命令行、Plan/Build/Ask/Goal 模式与 `deveco-*` provider id；不再自行创建 runtime 和路由 | 定义贡献可测试；发布时作为 `agent-deveco` 子 bundle 合入 |
 | `dsh-agent-deveco-bundle` | **开发期**独立 DevEco bundle 入口；`--split` 模式单独安装调试，发布时合入顶层 bundle | 清单与 patch 可测试；需真实 DSH 验收 |
@@ -128,7 +129,7 @@ node scripts/workspace.mjs verify
 `verify` 会先运行 DSH/SDK 兼容探针，再构建所有 TypeScript 包并运行测试。另有常驻能力冒烟：
 
 ```sh
-node scripts/compat-probe.mjs       # M3/H4：DSH 0.3.0-rc.3 契约、SDK 版本、已安装 runtime 源码特征
+node scripts/compat-probe.mjs       # DSH 0.3.0-rc.4 契约、SDK 版本、scoped restrict/subagent/preset/persona/tool-fs 源码特征（未装 runtime 时明确未核验）
 node scripts/smoke-capabilities.mjs # M5：mock ACP Agent + 真桥 + 真 SDK 的会话/图片/断连重连链路
 ```
 
@@ -138,12 +139,13 @@ node scripts/smoke-capabilities.mjs # M5：mock ACP Agent + 真桥 + 真 SDK 的
 - `dsh-agent-tool-bridge`：通用只读工具注册与拒绝写工具、MCP 初始化/协议形状校验、tools/list、skills adapter、token 鉴权、404/405/413/429、重复初始化、超时、按 requestId 取消、并发上限、错误卫生、截断、快照不完整告警与关闭幂等。
 - `dsh-runtime-acp`：进程内 ACP Agent 的会话、流式消息、模式/模型/effort、权限请求、取消、`session/resume`/`session/load` 恢复、可选 `session/list`（声明才启用、游标分页、不支持拒绝）、能力矩阵、prompt 级错误后 pump 自愈、中止残留排空、连接死亡自动重连、stdio `envProvider` 每进程 spawn/重连解析、文本/图片 prompt parts 及能力门控。
 - `dsh-runtime-llm`：真实 DSH `LlmRuntime` 注册、流式输出、模式切换、权限桥（fail-closed 与不升级持久拒绝）、辅助调用拒绝、会话绑定与指令去重持久化、失效绑定处理与 `session/list` 缺失核对、图片附件、并发初始化占位、初始化期间释放清理、bridge 启动失败重试、`RUNTIME_*` 错误码映射。
+- `dsh-agent-delegation`：routing 建议与隔离策略、严格 JSON/长度/scope/symlink 复验、provider 形状/能力校验、统一成功/失败/取消 trace、并发预算、超时上限、出站密钥拒绝与诊断脱敏、preset restrict 失败守卫。
 - `dsh-agent-catalog`：自定义配置、包默认种入/恢复/重置、ACP/可注入运行时工厂的 backend、provider 路由、owner-only RPC、configEditor 保存/删除/并发写不丢失、元数据刷新、probe 超时/取消、`storageDomain` 会话绑定与指令 ID 校验、过期绑定清理/缺失告警、图片读取、只读 skills/Goal 桥（scope/cwd/host、`modelInvocable`、`excludedSkills`、`usable()` 主机亲和、`goal_get`）、`secretEnv` 凭据引用校验与逐次解析、桥懒启动/缓存/释放/销毁生命周期。
 - `dsh-agent-deveco`：DevEco 默认定义贡献及通过 catalog 激活四个 provider 路由，不启动真实 CLI。
 - `dsh-agent-mode`：客户端 bundle 语法、slot/settings 注册、catalog 派生逻辑、catalog store、草稿保留、环境变量/shell/工具桥表单、locale 键 parity、错误映射和 face 服务委托。
 - `dsh-agents-bundle`：bundle 清单、patch、发布组合（`core` / `agent-deveco` 子 bundle）与开发 split 模式。
 
-当前基线：**116 个测试通过**（另运行 1 个兼容探针与 1 个常驻能力冒烟脚本）。
+当前基线：**155 个测试通过**（另运行 1 个兼容探针与常驻能力冒烟脚本；完整数字以 `node scripts/workspace.mjs verify` 为准）。七审 Q1–Q15 的修复与仍存限制见 `docs/multi-model-review.md` 的七审处置记录。
 
 ## 本地安装到 DSH
 

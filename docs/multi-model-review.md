@@ -813,3 +813,139 @@ v0.1.7 三项新能力的主线实现**经本轮独立复核后与五审结论�
 - **回归基线**：116 个测试（本次修正后 +6）；compat/smoke/staged 版本在最终验证中复核。
 
 *本节由 GLM-5.3 于 2026-12-17 出具。四个分域并行子审查（w-verify / dispo-verify / newcap-review / ui-docs-v17）的结论由本模型逐条复核合并；其中 W1/W2/W3/W11-W16/W19 的机制链与证据、V1/V2 修复机制、goals/credentials 活体契约、verify/compat:probe/smoke:capabilities 实跑为本模型亲自重验。五审 W 系列经本轮独立复核全部成立（两处表述修正已列入复核表），历轮处置 35 项声明核验 34 PASS + 1 PARTIAL。开发执行模型 DeepSeek V4.1 Flash 1214 对报告内容保留答复权；后续修复后请在本文件追加处置记录。*
+
+---
+
+## 七审：R1 / `0.2.0-alpha.1` 分叉方向全面深审（hy4-flash）
+
+| 项 | 值 |
+|---|---|
+| 审查对象 | `0.2.0-alpha.1` 工作区（commit `3290eaa` / tag `v0.1.7` 之上的未提交改动，30 项：23 M + 7 ??，含新包 `dsh-agent-delegation`、两个 worker preset、方向/路线/R0/R1 文档与 staging 产物） |
+| 审查日期 | 2026-12-23 |
+| 审查模型 | **hy4-flash**（本节作者；四个并行只读分域子审查（delegation 核心 / v0.1.x 底座回归 / 文档与声明一致性 / 打包与脚本）的结论经本模型逐条复核去重，统一编号为 Q 系列） |
+| 开发执行模型 | DeepSeek V4.1 Flash 1214（R0/R1 与 alpha.1 的实际编写者） |
+| 审查方法 | 全量核心源码/文档逐行通读 ＋ 与 DSH rc.4 `@deepseek-ai/dsh-tools`/`dsh-subagent`/`dsh-agent-preset-registry` 源码契约比对 ＋ 静态 `^test(` 计数、对已编译 `dist` 的只读 `node --test`、staged 110 个 vendor 文件 SHA-256 哈希核验 ＋ `compat:probe.mjs` 只读运行；**严格不运行 `verify`/build/stage**，审查前后 `git status` 均为同样 30 项，除本文件追加本节外未修改任何文件 |
+| 测试基线 | 静态计数 **141 个测试**，分域对预编译 `dist` 只读 `node --test` **141/141 通过**（0 失败），与 `CHANGELOG.md:27`、`docs/roadmap.md:69`、`docs/execution-record-r1-iteration1.md:67` 声明吻合 |
+
+### 结论概述
+
+项目已在 2026-12-22/23 从 v0.1.7 分叉到"**统一主体下的动态多 Agent 工作流优化**"方向，形成 `0.2.0-alpha.1` 实验预发布。**v0.1.x 底座已相当成熟**：五审 W1–W20 与六审 S 系列的关键缺陷绝大多数已闭环（W1/W2/W3/W4/W5/W7/W10/W11/W13/W15/W16/W19 均已 FIXED 并有负路径测试），141 测试、默认关闭、只读桥安全边界与凭据引用不外泄经复核属实。
+
+**风险已整体迁移到新包 `agent-delegation` 与版本/文档门禁**。R1 的"只读范围 / 外部 ACP `permission: reject` / 一次性快照 / 预算与停止"目前主要是**提示词与文档约束而非代码强制**：存在 provider 混淆可完全绕过只读边界（Q1）、permission: reject 未强制（Q2）、快照 TOCTOU 与符号链接逃逸（Q3）三项真实边界缺口；同时顶层 `engines.dsh` 允许 rc.1–rc.3 而核心 patch 硬依赖 rc.4（Q4）、compat-probe 未覆盖 rc.4 新面（Q4）、方向基线自身否定已发 alpha.1 且随包 README 仍声称 R1 能力未实现（Q5）。
+
+方向本身克制且诚实（证据分级、停止条件、真实需求未证明的显式标注），但安全底线与门禁尚未跟上其声明，alpha.1 只适合作为受控实验，不宜进入真实任务或 R2。
+
+---
+
+### 一、高优先级（真实边界缺口 / 安装与声明矛盾，建议真实任务试用前修复）
+
+#### Q1（高）Provider 混淆可完全绕过只读边界
+
+- **位置**：`packages/agent-delegation/src/index.ts` L81-84（`getProvider(): unknown`）、L130-133、L225-227、L245-253、L395-398、L427-437、L486-492；`packages/agent-delegation/README.md` L84/L87；`docs/design/workflow-routing.md` L46/L57。
+- **机制**：`provider` 与 `localProvider` 只校验"非空字符串"，派发前不检查 `SubagentProvider.capabilities` 或 `continuable`（DSH 用 `continuable?: true` 区分本地可续 Agent 与外部 `start` provider）。若配置 `provider: 'spawn'`，`delegate_review` 会启动继承父 Agent 全套组合（写/shell/subagent 工具）的本地子 Agent，`presetToolFilter` 不生效，只靠 `cwd: scope.root` 与"只读"提示词；反向把 `localProvider: 'acp'` 则对外部 provider 传 `agentPreset`/`agentOptions`，预设裁剪失效。指纹只覆盖 `allowedPaths` 内文件内容，外部写或"改完还原"均不可见。
+- **影响**：一次配置拼写/误配即可完全击穿只读边界，违反 `docs/direction.md` L46 的权限诚实与状态边界底线；与"bounded READ-ONLY code review to an external ACP reviewer"（`index.ts` L172-175）声明冲突。
+- **建议**：派发前按 provider 形状与 `continuable` 做强校验——外部路由要求 `continuable !== true`，本地路由要求 `continuable === true` 且支持 `agentPreset`/`agentOptions`，不匹配直接拒绝。
+
+#### Q2（高）"外部 ACP 默认 `permission: reject`、禁止自动允许"从未在代码中强制
+
+- **位置**：`index.ts` L245-253/L434-437（`SubagentActivationSpec` 无权限字段）；`src/routing.ts` L71；`packages/agent-delegation/README.md` L128-130；`docs/roadmap.md` L77；`docs/execution-record-r1-iteration1.md` L78。
+- **机制**：插件无法检查或锁定外部 ACP provider 的权限模式；README 自认官方后端可配置为自动 `allow`。此时外部原生 Agent 以自身 OS 身份写文件、执行命令、外联网络，而工具照常返回 findings/trace；快照指纹无法发现范围外写入、命令副作用或临时修改后还原。
+- **建议**：增加 `requireRejectPermission` 能力/config 断言，不满足即 fail-closed；否则把 `roadmap.md` L77 与 `routing.ts` L71 从"边界保证"降级为"用户配置前提"，不再作为代码已实现能力宣称。
+
+#### Q3（高）"一次性快照"实为缓存路径的内容哈希：TOCTOU / 符号链接逃逸 / 事件循环阻塞
+
+- **位置**：`index.ts` L538（`configuredScope` 在 `apply` 创建一次）、L230/L261/L404/L445；`src/review.ts` L93-116（`resolveExistingInside` 缓存 `real` 与 `kind`）、L187-222（`collectScopeFiles`/`fingerprintScope`）。
+- **机制**：`fingerprintScope` 直接用缓存路径 `readdirSync`/`readFileSync`，不再复验 `realpathSync`/`lstatSync`。allowed 目录被替换为指向根外的符号链接时 `walk()` 跟随并把根外文件纳入哈希；缓存文件被替换为 FIFO 时 `readFileSync` 可无限阻塞 DSH 主事件循环；符号链接创建、权限变化、范围外写入与"改完还原"全部不可见。
+- **建议**：每次哈希前逐项 `lstatSync`/`realpathSync` 并校验根内包含性，跳过符号链接与非普通文件，加文件数/字节上限；若需真正不可变快照，应在外部 Agent 写权限之外另建只读副本。
+
+#### Q4（高）顶层 `engines.dsh` 与 rc.4 硬门槛矛盾，compat-probe 给不出真实门禁
+
+- **位置**：`packages/agents-bundle/package.json` L8、`packages/agent-delegation/package.json` L25/L28-33、`packages/agents-bundle/cordis.patch.yml` L12-66、`README.md` L14、`scripts/compat-probe.mjs` L7/L57-92。
+- **机制**：发布包及 10 个核心包声明 `engines.dsh: >=0.3.0-rc.1 <0.4.0-0`，但 `core` patch 强制包含要求 `>=0.3.0-rc.4` 的 `dsh-agent-delegation` 与依赖 `dsh-agent-preset`/`ctx.tools.restrict` 的两个 preset；rc.1–rc.3 上引擎检查通过但加载/工具裁剪失败。compat-probe 相对 v0.1.7 只改一行版本号，完全不检查 `ctx.tools.restrict`、`subagents.startActivation`、`dsh-agent-preset`、persona/tool-fs 契约；未设 `DSH_INSTALL_DIR` 时静默输出 `OK`（`runtimeChecks='not-requested'`）。
+- **建议**：alpha.1 顶层与核心包 `engines.dsh` 统一提到 `>=0.3.0-rc.4 <0.4.0-0`（或按 DSH 版本门控新 patch 行）；compat-probe 补 rc.4 新面断言，运行时源码不可读时输出 WARN 并区分"未核验"与"通过"。
+
+#### Q5（高）方向基线否定已发 alpha.1；随包 README 仍称 R1 能力未实现
+
+- **位置**：`docs/direction.md` L80（对比同文件 L4）、`packages/agents-bundle/release/README.md` L41/L43、`packages/agents-bundle/README.md` L5-9、`packages/agents-bundle/test/release.test.mjs` L76。
+- **机制**：`direction.md` L80 写"未证明真实净收益前不发布 `v0.2.0-alpha.1`，不改版本号"，而 `direction.md` L4、`docs/roadmap.md` L55/L120、`CHANGELOG.md` 与 staged 产物都表明 alpha.1 已形成。`stage-local-bundle.mjs` 复制进安装包的 `release/README.md` 停在 v0.1.6：称"密钥环境变量……尚未提供"、"subagent/团队/Goal 尚未实现"，无 delegation/两 preset/R1 路由任何说明；release 测试只断言 README 含 `subbundles.json`，未拦住。
+- **建议**：修正 `direction.md` L80 为"已形成实验预发布（无 tag/无远端），真实净收益证明前不得发布稳定版"；同步 `release/README.md` 至 alpha.1 并加版本/能力断言。
+
+---
+
+### 二、中优先级
+
+| ID | 位置 | 内容 |
+|---|---|---|
+| Q6 | `index.ts` L494-532、`src/index.ts` L37、`bundle.test.mjs` L32-68 | `presetToolFilter` 允许 `run_code` 但 DSH `ctx.tools.restrict` 会拒；`restrict` 缺失/非作用域时 `apply` 裸抛错，无显式守卫与负路径测试（rc.4 mount 虽 fail-closed，但诊断不友好）；`inject=['tools']` 是硬依赖，无 `tools` 服务的 profile 会使核心 patch 激活失败。建议校验 filter、包装错误码并补失败测试 |
+| Q7 | `index.ts` L370-382/L452-468、`execution-record-r1-iteration1.md` L36、`direction.md` L50 | trace 缺 `childId`/`cwd`/快照前后 hash/时间戳/token；`general` 缺 `target`/`evidence`；**失败与取消路径完全无 trace**。无法关联会话日志或支撑 R2 跨运行评估。建议统一 trace 形状并覆盖错误/中止 |
+| Q8 | `direction.md` L49、`index.ts` L142-145/L361-482 | `timeoutMs` 仅校验正整数、无上限；无并发/费用预算或失败熔断。"预算与停止"目前是文档约束而非代码强制。建议设 `timeoutMs` 上限、在途计数与预算，并在文档明示止损门槛为人工门禁 |
+| Q9 | `index.ts` L198-200/L350-364/L421、`runtime-acp/src/runtime.ts` stderrTail | `focus`/`prompt`（≤100k）原样进入外部云 ACP 提示词，无密钥扫描/脱敏；`stderrTail` 8192 字符未经遮蔽经 `health()` 暴露，CLI 回显环境时可泄 `secretEnv`。建议加出站敏感检查与诊断遮蔽 |
+| Q10 | `index.ts` L203-206/L269-277、`review.ts` L272-342/L420-495 | `args.paths` 无数量/长度上限可触发大量同步 `realpathSync`；finding 各字段无长度上限；`extractFindingsObject` 接受输出中任意位置的 `{findings:[]}`（回声/提示注入风险）；`execute_readonly_route` 返回原始文本不做 findings 校验。建议加长度/数量上限并用 `outputSchema` 严格解析 |
+| Q11 | `runtime/src/runtime.ts` L23、`runtime-acp/src/runtime.ts` L572-604、`runtime-llm/src/index.ts` L1047-1050/L703-708 | 残留 W6/S20-1：`listSessions` 无 signal/超时，最多 100 次不可取消 RPC；`releaseSession`/`dispose` 无界 `await initializing.done`，agent 卡住可阻塞释放。另残留 W8/S3：两处清绑定均不 best-effort `runtime.close` 旧会话，产生孤儿会话 |
+| Q12 | `review.ts` L75-78/L107/L135/L191/L209/L382、`index.ts` L113-120 | `isWithin` 用 `!rel.startsWith('..')` 误拒根内合法名 `..notes`；`snapshotRoot` 未检 NUL；`statSync` 裸调抛原始 OS 路径错误；`localeCompare` 排序使哈希顺序随系统 locale 漂移 |
+| Q13 | `README.md` L131/L146、`roadmap.md` L23/L42/L120、`execution-record-r1-iteration1.md` L5、多个历史文档抬头 | 文档记账：根 README 称 116 测试（实 141）、缺 `dsh-agent-delegation` 包表行、L131 仍写 rc.3；roadmap 称 T1"6 次 DSH"（实 8 次）、"根与 12 个 workspace 包"（实 11 包+根）；R1 记录顶部 3 个 `../` 相对链接全断；`product-principles.md`/`acceptance-checklist.md`/`architecture.md`/`v0.2-native-integration.md` 抬头仍指向已被取代的 2026-12-19 方向并称"当前实现仍是 v0.1.7"；`docs/acceptance-checklist.md`/`docs/README.md`/`roadmap.md` 称 v0.1.7 为"稳定基线"（实为内部检查点） |
+| Q14 | `stage-local-bundle.mjs` L104-148/L162-200/L230-264/L421-439、`workspace.mjs`、无 `.github/` | staging 仅 mtime 新鲜度无内容哈希；非原子（先删后建）；`outRoot` 无边界校验且 `rmSync` 不可控；`vendorOne` 全局 allow-list 绕过按 bundle 校验、复制到 `node_modules` 的 `../runtime` 相对依赖悬空；`verify` 会写 `dist` 而非只读；无 CI，`smoke-capabilities`/`smoke-deveco` 未覆盖 R1 delegation/preset；`.tmp/` 虽被忽略但含 23 个真实会话转储与约 60 MB 缓存日志，物理归档有泄露风险 |
+| Q15 | `index.ts` L234-240/L281-290/L408-414/L472-481、`routing.ts` L5-6、`test/*.test.mjs` | 中止时 `onAbort` 与 `finally` 双次 `dispose`（吞掉首次错误），名为"aborts a published activation"的测试实际覆盖赋值前路径；测试 mock 始终提供可用 `ctx.tools.restrict` 与 `stopReason:'completed'`，无 provider 能力/权限/preset 失败/并发/外部中止测试；`routing.ts` 注释引用被 `.gitignore` 忽略的 `.tmp/r0-lab/*`，分发物无法追溯策略推导 |
+
+---
+
+### 三、正面确认（本轮验证成立）
+
+1. **v0.1.x 底座 W 系列闭环扎实**：W1（`spawnCount===0` 负路径测试）、W2（畸形/重复游标/100 页截断抛 `PROTOCOL_ERROR` 且保留绑定）、W3（所有取消点统一 `RUNTIME_SESSION_RELEASED`）、W4/W5/W7/W10/W11/W13/W15/W16/W19 均在位；`docs/multi-model-review.md`（815 行）完整记录六轮审查与处置，非"停在 v0.1.5 三审"。
+2. **141/141 测试真实**：静态计数与预编译 `dist` 只读 `node --test` 一致，0 失败；staged 110 个 vendor 文件与源 `dist` SHA-256 零差异；根 + 11 包 + staged 顶层/9 vendor 全为 `0.2.0-alpha.1`，无 git tag/远端发布。
+3. **默认关闭与预设工具裁剪真实**：三个新工具均需显式开关；`ctx.tools.restrict` + Cordis 作用域 + `mountPreset` fail-closed 机制经 rc.4 源码核对成立；R1 记录实测 spec 工具 `[]`、readonly 仅 `read/glob/grep`。
+4. **路由策略诚实编码证据等级**：`heldout-validated / pilot / unverified` 与三条警告由 `routing.ts` 实际输出；`general` 返回 `executed:false` 不派发；无自动审批、无自动写、无独立 trace 存储声明属实。
+5. **finding 机械校验与指纹设计**：`validateEvidence` 重新 `realpathSync` 并校验根内包含、scope 覆盖与行号；`collectScopeFiles` 不跟随符号链接条目，避免环；`delegate_review` 只发布只读 `node:fs` API 调用。
+
+---
+
+### 四、历史 W 系列当前状态（本轮独立复核）
+
+| 状态 | 项 |
+|---|---|
+| **FIXED** | W1、W2、W3、W4、W5、W7、W10、W11、W13（DSH `resolve` 本身不可取消这一 API 限制除外）、W15（硬编码版本仍有漂移风险）、W16、W19 |
+| **PARTIAL** | W14（按设计覆盖 ambient env，已文档化保留名风险，无黑名单）、W17（取消分支无测试）、W18（`testRow`/`runtimeSettingsChanged` 两处仍绕过 `validateDraft`） |
+| **OPEN** | W6（listSessions signal/超时）、W8/S3（清绑定不关旧会话）、W9（MockAgentRuntime 无 `listSessions`）、W12（桥无通用 `inputSchema` 校验）、W20（M4 `quoteCmd`、L5 非 Win 进程树、V29 手工迭代器、V25/V26 a11y/i18n、无 CI） |
+
+---
+
+### 五、处置建议与方向评估
+
+1. **P0（真实任务或 alpha.1 对外安装前）**：Q1 provider 能力校验、Q2 权限边界强制或降级声明、Q3 快照复验/去符号链接、Q4 `engines.dsh` 升 rc.4 + compat-probe rc.4 断言、Q5 修正 `direction.md` L80 与 `release/README.md`。
+2. **P1（R1 净收益复验前）**：Q6 `presetToolFilter` 守卫与负路径测试、Q7 统一且覆盖失败/取消的 trace、Q8 预算上限与止损门禁代码化、Q9 出站密钥扫描与 stderr 脱敏、Q10 输入/输出长度与严格解析、Q11 listSessions signal 与孤儿会话清理。
+3. **P2（工程卫生）**：Q12–Q15 文档计数与断链、历史抬头校订、staging 原子性/哈希门禁与最小 CI、清理 `.tmp` 会话转储；本审查结论即作为 R1/alpha.1 的独立多模型审查留档（此前 `multi-model-review.md` 止于 v0.1.7 六审）。
+4. **方向评估**：从"接入更多 Agent 产品/协议"转向"统一主体下的动态工作流选择"是**正确的收敛**——以可证伪的停止条件替代功能扩张、把合成 lab 证据与真实需求严格区分、用 `evidence` 字段编码不确定性，是本项目最有价值的纪律。但当前 alpha.1 存在"文档把策略级底线写成已实现能力"的倾向（权限诚实、预算与停止、可收回可观测、一次性快照），Q1–Q3 关闭前**不应**让真实任务触达外部 ACP 执行路径；在独立留出任务与真实任务净收益被证明前，**不进入 R2、不宣称稳定版**。
+
+*本节由 hy4-flash 于 2026-12-23 出具。四个并行只读分域子审查（delegation / substrate / docs / pack）的结论由本模型逐条复核去重为 Q 系列；Q1/Q2/Q4/Q5 与 141 静态测试计数、engines 对照、release README 陈旧断言由本模型亲自核验。全程未运行 `verify`/build/stage、未修改任何被审代码与文档正文（除本节追加）。开发执行模型 DeepSeek V4.1 Flash 1214 对报告内容保留答复权；后续修复后请在本文件追加处置记录。*
+
+---
+
+## 七审处置记录：DeepSeek V4.1 Flash 1214（2026-12-23）
+
+处置范围：Q1–Q15。处置提交前工作区为未提交改动；发布收尾时已在本地形成 release commit 与 annotated tag `v0.2.0-alpha.1`，**未推送远端**；未修改用户 desktop profile。七审后的加固**未再次消耗真实模型凭证重跑三路 smoke**；真实模型 smoke 证据仍指七审前的三个合成只读样本。最终自动化基线为 **155/155 测试通过**（`node scripts/workspace.mjs verify`；原 141 + 14 个新增用例），`node scripts/smoke-capabilities.mjs` 通过，`node scripts/stage-local-bundle.mjs` exit 0。
+
+| ID | 状态 | 处置与证据 |
+|---|---|---|
+| **Q1** | **FIXED** | `packages/agent-delegation/src/index.ts` 新增 `requireExternalProvider`（必须 `continuable !== true` 且有 `start`）与 `requireLocalProvider`（必须 `continuable === true` 且 `capabilities.agentPreset/agentOptions` 均 true）；`delegate_review` 只走外部校验，`execute_readonly_route` 按路由目标校验；不匹配在 `startActivation` 前返回 `DELEGATION_PROVIDER_INCOMPATIBLE`。测试：`execution.test.mjs` 的 missing/incompatible/weak provider 与 `delegation.test.mjs` 的 local-as-external/external-as-local。 |
+| **Q2** | **DISCLOSURE DOWNGRADED（未强制）** | DSH `SubagentProvider` 没有可查询/锁定外部原生权限模式的字段，因此不伪造代码保证。删除 README/routing/roadmap/design 中“默认 reject、禁止自动允许”的强制口径，统一改为“部署方必须把外部 provider 配置为 reject；插件无法检查或强制；外部原生工具不在 DSH 控制内”。`execute_readonly_route` trace 的 `boundary.permissionPolicy` 固定记录 `deployment-prerequisite-must-configure-reject`（本地为 `dsh-governed`）；`routing.ts` COMMON_WARNINGS 同步。测试断言 external trace 的 boundary 字段。 |
+| **Q3** | **FIXED（仍有单文件 TOCTOU 残余，已文档化）** | `src/review.ts` 每次指纹重新 `lstat` + `realpathSync.native`，校验根内包含、拒绝 scope 目录被符号链接/junction 替换、跳过/拒绝符号链接、FIFO、设备等非常规文件；哈希包含 path/mode/content；限制 2,000 文件/32 MiB。修复了 Windows junction 仅 Dirent 识别为 symlink 的实际测试发现（`realpathSync.native`）；原 `validateEvidence` 同样加固。测试：`fingerprinting skips in-tree symlinks, rejects a replaced scope directory...`（junction 实际创建）与既有 snapshot mutation。残余：单文件读取仍存在最小化但非零 TOCTOU，不构成 OS 级不可变；须使用无权修改仓库的副本。 |
+| **Q4** | **FIXED** | 根、所有声明 `engines.dsh` 的 workspace 包（并给 runtime/runtime-acp 补齐）统一为 `>=0.3.0-rc.4 <0.4.0-0`；README 基线改 rc.4。`scripts/compat-probe.mjs` 增加 `dsh-tools` scoped restrict、`dsh-subagent` getProvider/startActivation、`dsh-agent-preset-registry` mount/createScope/bindScopeParent、`dsh-persona` complete/includeRuntimeContext、`dsh-tool-fs` 配置字段、`dsh-tool-fs-search` sampleOverCapGlobResults 源码断言；未设置 DSH_INSTALL_DIR 时 WARN + `not-requested` + “OK (dev package pins only...)”，不可读时 skipped，源文件缺失时 partial。实际以 DSH 应用 Electron-as-Node 运行（DSH 0.3.0-rc.4）输出 `runtimeChecks: "verified"`；普通 Node 运行按预期 NOT VERIFIED。 |
+| **Q5** | **FIXED** | `docs/direction.md` L80 改为“alpha.1 已作为实验性预发布形成；净收益证明前不得发布稳定版/宣称收益/进入 R2”；发布收尾后更新为“本地提交并打 annotated tag、未推送”。`packages/agents-bundle/release/README.md` 重写为 alpha.1 版本，说明当前已提供能力、R1 delegation/两个 preset、权限/快照边界与限制；release 测试新增版本、实验性、delegation 字样与旧过期文案不存在断言。 |
+| **Q6** | **FIXED** | `presetToolFilter` 拒绝 `run_code`、空/无效规则（`allow: []` 合法）；`apply` 检查 `ctx.tools.restrict` 存在并 try/catch 包装为 `DELEGATION_TOOL_RESTRICTION_UNAVAILABLE`（缺失/非作用域抛错均有测试）。`inject = ['tools']` 仍保留：本插件必须依赖 DSH tools 注册服务；无 tools 的组合本就不应加载该插件。 |
+| **Q7** | **FIXED（usage 明确为 null）** | `execute_readonly_route` 统一 trace：`traceId`、策略/任务/优先级、target/evidence、actualProvider、status/phase、startedAt/finishedAt/elapsedMs、cwd、childId、snapshot before/afterHash/unchanged、stopReason、outputChars、boundary、usage(null)/usageNote、error；`general` 也有 traceId/target/evidence；运行前拒绝/失败返回 `{executed:false, route, error, trace}`，取消把 trace 附在 AbortError 上。测试覆盖成功、快照失败、非 completed、严格输出失败、密钥拒绝、并发拒绝、本地/外部中止的 trace 与单次 dispose。DSH activation 不暴露逐次 token，故不伪造 usage；无独立 trace 存储声明未变。 |
+| **Q8** | **FIXED（美元预算为人工门禁）** | `ExecutionPolicy` 校验 `timeoutMs` 为 1..1,200,000 整数（默认 300,000）、`maxConcurrentExecutions` 为 1..16 整数（默认 2），插件实例共享并发预算，超额返回明确 `DELEGATION_BUDGET_EXCEEDED`（route 形式为 refusal trace）；prompt 上限从 100,000 收到 65,536；尚未暴露的 USD 单价/费用熔断不在代码伪称：文档明确仍是人工止损门禁。测试：预算占用/拒绝/释放后再用、越界配置、超长 prompt。 |
+| **Q9** | **FIXED（最佳努力，不是 DLP）** | 新 `src/safety.ts`：高置信度模式（私钥头、sk-/github/oc_sk/AKIA/Slack/Bearer/JWT/常见赋值密钥）扫描 focus/prompt 出站前拒绝 `DELEGATION_SECRET_DETECTED`，错误/诊断经 `redactSensitiveText` 去除且不回显匹配值；`runtime-acp/src/transport.ts` 对 `health()` 的 stderr tail 返回前脱敏并截到 4096。测试：prompt 拒绝且不启动、诊断含 token 被 `[REDACTED]`、redact 函数测试。范围窄，不保证捕获任意格式秘密。 |
+| **Q10** | **FIXED（宿主校验，不依赖外部 outputSchema）** | 外部 ACP provider 不提供 DSH structured-output 能力，因此采用严格宿主解析而非假称 outputSchema：`extractFindingsObject` 只接受整个输出恰为一个 JSON 对象或单个无伴随文本的 fenced JSON，拒绝任意位置嵌入/前置 prose；输出 ≤256 KiB、字段 ≤4,000 字符、file ≤1,024、paths ≤64、scope 文件/字节上限；`execute_readonly_route` 对 compact/dense 代码审查要求快照并调用 `parseReviewFindings`，返回 `validation.accepted/rejected`；spec-consistency 仅限长原文。测试：前导 prose 拒绝、长字段拒绝、65 条 paths 拒绝、超大输出拒绝、代码审查无效/有效协议、真实 smoke 中旧一条缺 lineEnd 的输出在新校验下会被归入 rejected 而非静默接受。 |
+| **Q11** | **FIXED** | `AgentRuntime.listSessions` 与 `AcpAgentRuntime.listSessions` 接收 `signal`；通过 SDK `cancellationSignal`/`stopWaitingOnCancel` 并归一化为 AbortError（页间也检查）；`runtime-llm` 恢复核对传入 signal。`AgentRuntimeLlmAdapterOptions.initializationStopTimeoutMs`（默认 5000，测试可设 20）限制 `releaseSession`/`dispose` 等待；超时后清 initializing 占位，迟到完成的初始化在入表前复查取消、关闭已建 runtime 会话；两处清绑定对同 runtime 旧会话做 best-effort `runtime.close`。测试：runtime-acp 取前/页间取消、runtime-llm 迟到创建关闭与有界 release/dispose、信号透传断言；既有 list 畸形/100 页测试仍过。 |
+| **Q12** | **FIXED** | `isWithin` 改为相对路径首段不等于 `..`（合法 `..notes` 可通过）；snapshotRoot/allowedPaths 检查 NUL、长度/数量上限；root/entry lstat/stat 错误包装为 ReviewError；排序全部改为 UTF-16 code unit（目录/文件）；指纹/证据路径使用 native realpath 解决 junction；测试覆盖 `..notes`、NUL、超长 allowedPath、>64 项、junction 跳过与 scope 替换。 |
+| **Q13** | **FIXED** | 根 README：rc.4 基线、补 `dsh-agent-delegation` 包表行、测试范围与基线 155、compat 注释 rc.4；路线图：T1 改为 8 次 DSH、根+11 个 workspace 包（共 12 manifest）、测试 155、权限口径；R1 文档顶部 3 个链接改为同目录正确目标；`docs/README`、`docs/acceptance-checklist.md`、`architecture.md`、`product-principles.md`、`v0.2-native-integration.md` 抬头更新至 2026-12-23 新方向/当前 alpha，并明确 v0.1.7 是内部检查点而非稳定发布；`docs/README` 与 CHANGELOG 记账同步。对 14 个改动文档运行相对链接检查：broken=0。 |
+| **Q14** | **FIXED（残留：CI 未远端执行）** | `workspace.mjs build` 产出每包内容哈希 `.build-manifest.json`（输入/输出树 SHA-256，不含 mtime/locale 排序）；staging 用 manifest 校验取代 mtime 新鲜度；新增 manifest 内容变更同 mtime 仍被拒绝的测试。staging 先写 outRoot 下 mkdtemp 临时目录、校验后备份旧目录再 rename 替换，失败恢复；outRoot 必须位于 workspace `dist` 内且拒绝 workspace 根；node_modules 内包依赖重写为 `file:../<package-name>`（vendor 仍为相对扁平目录），vendor allow-list 参数化；新增 `.github/workflows/ci.yml`（Node 24 + pnpm frozen install + verify）。`smoke-capabilities.mjs` 增加 R1 delegation 路径检查（默认关闭、continuable preset provider、统一 trace、preset restrict）。已删除 `.tmp/dsh-home`（真实会话转储）、`.tmp/npm-cache` 与临时日志；保留合成的 `.tmp/r0-lab` 证据与既有 `.tmp/direction-review`。CI workflow 当前未在本机或远端执行。 |
+| **Q15** | **FIXED** | `delegate_review`/`execute_readonly_route` 共用 `disposeOnce` Promise，onAbort 与 finally 只调用一次 `activation.dispose()`；测试用 setImmediate 保证激活已发布后再中止，断言 disposeCount===1，并新增外部路由中止、provider 能力/预设限制失败/并发预算负路径。测试 mock 更新为真实 provider 形状（continuable/capabilities/start）；`routing.ts` 顶部与兜底注释不再引用 `.tmp` 分发外路径，改为 docs 执行记录与设计路径。 |
+
+### 仍需保留的限制
+
+- **外部权限与隔离不是 DSH 强制**：Q2 只能如实披露；调用方/部署方必须在外部 provider 侧配置 permission reject，并使用与可写工作区分离的一次性快照。需要真正不可变/可审计隔离时，应进一步提供宿主级只读挂载或独立只读副本；不能把当前哈希/manifest 当作安全沙箱证明。
+- **Q3 残余 TOCTOU**：逐文件 lstat/read/lstat 与符号链接拒绝已实现，但文件在读取瞬间被替换的理论窗口不能由 Node fs 调用完全消除；外部进程的临时写入还原、命令/网络副作用也不可见。
+- **证据仍为合成任务**：七审加固后的 155 项测试与 smoke 覆盖协议/负路径，不替代真实任务需求、独立留出泛化与美元净收益；`0.2.0-alpha.1` 仍是实验性预发布，真实任务触达外部 ACP 前应复核 Q2 部署前提。
+- **真实模型 smoke 未重跑**：当前真实输出（spec 5 TP/1 overreach、compact 5/5 且旧输出一条缺 lineEnd、dense 正确）来自加固前原型；本轮没有证据宣称加固后真实模型质量提升。无独立持久 trace 存储、无 token usage、无自动费用熔断。
+- **打包/CI 残余**：内容 manifest 与临时替换降低了 stale/半成品风险，但非跨崩溃事务；`verify` 设计上会 build 写入 `dist`；`smoke-deveco` 仍是真实 CLI 手测，R1 路径由 `smoke-capabilities` 覆盖；远端 CI 未执行。

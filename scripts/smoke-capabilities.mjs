@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { agent, methods } from '@agentclientprotocol/sdk'
 import { startDshReadOnlyBridge } from 'dsh-agent-catalog'
 import { AcpAgentRuntime, InProcessAcpTransport } from 'dsh-runtime-acp'
+import { apply as applyDelegation, chooseWorkflowRoute } from 'dsh-agent-delegation'
 
 const cwd = process.cwd()
 const smokeSkill = {
@@ -56,6 +57,70 @@ async function mcpCall(url, body) {
   const text = await response.text()
   assert.equal(response.status, 200, `MCP HTTP status was ${response.status}: ${text}`)
   return JSON.parse(text)
+}
+
+async function assertR1DelegationSmoke() {
+  const route = chooseWorkflowRoute({ taskKind: 'spec-consistency' })
+  assert.equal(route.target.kind, 'dsh-subagent')
+  assert.equal(route.target.preset, 'agents-spec-consistency')
+  const restricted = []
+  const presetRegistered = []
+  applyDelegation({
+    effect(fn) { return fn() },
+    tools: {
+      register(tool) { presetRegistered.push(tool); return () => {} },
+      restrict(filter) { restricted.push(filter); return () => {} },
+    },
+    get() { return undefined },
+  }, { presetToolFilter: { allow: [] } })
+  assert.deepEqual(restricted, [{ allow: [] }])
+  assert.equal(presetRegistered.length, 0)
+
+  const registered = []
+  let observedSpec
+  let disposed = 0
+  const provider = {
+    name: 'spawn',
+    continuable: true,
+    inheritsParentContext: false,
+    capabilities: { agentOptions: true, agentPreset: true, outputSchema: false, depthLimit: true },
+  }
+  applyDelegation({
+    effect(fn) { return fn() },
+    tools: { register(tool) { registered.push(tool); return () => {} } },
+    get(name) {
+      if (name !== 'subagents') return undefined
+      return {
+        getProvider(providerName) { return providerName === 'spawn' ? provider : undefined },
+        async startActivation(spec) {
+          observedSpec = spec
+          return {
+            childId: 'smoke-delegation-child',
+            name: 'smoke-worker',
+            result: Promise.resolve({
+              output: [{ type: 'text', text: 'R1-DELEGATION-SMOKE-OK' }],
+              stopReason: 'completed',
+            }),
+            dispose: async () => { disposed += 1 },
+          }
+        },
+      }
+    },
+  }, { enableReadonlyExecution: true })
+  const tool = registered.find((entry) => entry.name === 'execute_readonly_route')
+  assert.ok(tool, 'execute_readonly_route must register only when opted in')
+  const result = await tool.execute(
+    { taskKind: 'spec-consistency', prompt: 'Smoke-check the delegation path.' },
+    { agent: { id: 'smoke-parent' }, signal: new AbortController().signal },
+  )
+  assert.equal(result.executed, true)
+  assert.equal(result.output, 'R1-DELEGATION-SMOKE-OK')
+  assert.equal(observedSpec.agentPreset, 'agents-spec-consistency')
+  assert.deepEqual(observedSpec.agentOptions, { provider: 'opencode-go', model: 'hy4-flash' })
+  assert.equal(result.trace.childId, 'smoke-delegation-child')
+  assert.equal(result.trace.status, 'completed')
+  assert.equal(result.trace.snapshot, undefined)
+  assert.equal(disposed, 1)
 }
 
 const state = {
@@ -164,6 +229,7 @@ async function collect(input) {
 }
 
 try {
+  await assertR1DelegationSmoke()
   const session = await runtime.createSession({ cwd, mcpServers: bridge.mcpServers })
   assert.equal(session.id, 'smoke-session')
   const skillEvents = await collect({ text: 'check bridge' })
@@ -193,6 +259,7 @@ try {
       'goal_get returns the current DSH goal read-only',
       'image parts reach an image-capable ACP agent',
       'connection loss reconnects, resumes and re-attaches the MCP bridge',
+      'R1 delegation tool is opt-in, validates a continuable preset provider, returns a unified trace and restricts scoped preset tools',
     ],
     prompts: state.prompts.length,
     resumes: state.resumeCount,

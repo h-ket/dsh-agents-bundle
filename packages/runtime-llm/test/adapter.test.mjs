@@ -1149,7 +1149,8 @@ test('clears a binding when session/list confirms the saved external session is 
       && error.code === 'RUNTIME_RESUME_FAILED'
       && /cleared/.test(error.message),
   )
-  assert.deepEqual(listOptions, { cwd: '/workspace/project' })
+  assert.equal(listOptions.cwd, '/workspace/project')
+  assert.ok(listOptions.signal instanceof AbortSignal)
   assert.equal(saved.has('dsh-list-missing'), false)
   runtime.resumeError = undefined
   await collect(adapter, {
@@ -1257,4 +1258,57 @@ test('release during resume or list reconciliation consistently reports RUNTIME_
     assert.equal(error?.code, 'RUNTIME_SESSION_RELEASED', `${stage} cancel code`)
     await adapter.dispose()
   }
+})
+
+test('releaseSession bounds a stuck initialization wait and late completion cleans its session', async () => {
+  const runtime = new ScriptedRuntime()
+  const original = runtime.createSession.bind(runtime)
+  let releaseCreate
+  const gate = new Promise((resolve) => { releaseCreate = resolve })
+  runtime.createSession = async (options) => {
+    await gate
+    return original(options)
+  }
+  const adapter = createAdapter(runtime, { initializationStopTimeoutMs: 20 })
+  const pending = collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-stuck-release',
+    messages: [userMessage('first')],
+  }).then(() => undefined, (error) => error)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const started = Date.now()
+  await adapter.releaseSession('dsh-stuck-release')
+  assert.ok(Date.now() - started < 500, 'releaseSession must return within its bounded wait')
+  releaseCreate()
+  const error = await pending
+  assert.equal(error?.code, 'RUNTIME_SESSION_RELEASED')
+  assert.deepEqual(runtime.closed, ['rt-1'])
+  await adapter.dispose()
+})
+
+test('dispose bounds a stuck initialization wait and late completion cleans its session', async () => {
+  const runtime = new ScriptedRuntime()
+  const original = runtime.createSession.bind(runtime)
+  let releaseCreate
+  const gate = new Promise((resolve) => { releaseCreate = resolve })
+  runtime.createSession = async (options) => {
+    await gate
+    return original(options)
+  }
+  const adapter = createAdapter(runtime, { initializationStopTimeoutMs: 20 })
+  const pending = collect(adapter, {
+    provider: 'scripted-build',
+    model: 'model-a',
+    sessionId: 'dsh-stuck-dispose',
+    messages: [userMessage('first')],
+  }).then(() => undefined, (error) => error)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const started = Date.now()
+  await adapter.dispose()
+  assert.ok(Date.now() - started < 500, 'dispose must return within its bounded wait')
+  releaseCreate()
+  const error = await pending
+  assert.equal(error?.code, 'RUNTIME_SESSION_RELEASED')
+  assert.deepEqual(runtime.closed, ['rt-1'])
 })

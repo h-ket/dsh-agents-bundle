@@ -2,7 +2,65 @@
 - insert:
     - id: agent-runtime
       name: dsh-agent-runtime
+    - id: agent-delegation
+      name: dsh-agent-delegation
     - id: agent-catalog
       name: dsh-agent-catalog
     - id: agent-mode
       name: dsh-agent-mode
+    # Experimental R1 read-only worker capability compositions.
+    - id: preset-agents-readonly-review
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: agents-readonly-review
+        name: DSH Agents · Readonly Reviewer
+        description: Experimental minimal read-only worker for code review and compact audits.
+        order: 80
+        plugins:
+          - id: agents-readonly-persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                You are a read-only code reviewer. Use only the provided read, glob, and grep tools. Never modify files. Ground every finding in the files you actually read, state the triggering call sequence and impact, and report only concrete, code-backed defects. Do not speculate beyond the visible code.
+              complete: true
+              includeRuntimeContext: false
+          - id: agents-readonly-tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              read: true
+              readImage: false
+              write: false
+              edit: false
+              applyPatch: false
+          - id: agents-readonly-tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: agents-readonly-tool-restriction
+            name: dsh-agent-delegation
+            config:
+              presetToolFilter:
+                allow:
+                  - read
+                  - glob
+                  - grep
+    - id: preset-agents-spec-consistency
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: agents-spec-consistency
+        name: DSH Agents · Spec Consistency
+        description: Experimental tool-free worker for explicit rule-consistency review.
+        order: 81
+        plugins:
+          - id: agents-spec-persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                You are a specification consistency auditor. Compare only the text supplied by the caller. Report only direct contradictions between explicit statements; do not suggest improvements, guess missing requirements, or use tools. Follow the caller's requested output shape exactly.
+              complete: true
+              includeRuntimeContext: false
+          - id: agents-spec-tool-restriction
+            name: dsh-agent-delegation
+            config:
+              presetToolFilter:
+                allow: []

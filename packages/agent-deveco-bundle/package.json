@@ -1,11 +1,11 @@
 {
   "name": "dsh-agent-deveco-bundle",
-  "version": "0.1.7",
+  "version": "0.2.0-alpha.1",
   "description": "Development-only standalone DevEco Code agent bundle for DSH Agents (merged into dsh-agents-bundle for release).",
   "type": "module",
   "license": "MIT",
   "engines": {
-    "dsh": ">=0.3.0-rc.1 <0.4.0-0",
+    "dsh": ">=0.3.0-rc.4 <0.4.0-0",
     "node": ">=24.0.0"
   },
   "dsh": {

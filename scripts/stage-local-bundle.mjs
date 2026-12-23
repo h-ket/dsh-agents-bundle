@@ -2,14 +2,16 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { verifyPackageBuildManifest } from './build-manifest.mjs'
 
 /**
  * Build local-install variants of the DSH Agents bundles. The source
@@ -29,6 +31,7 @@ const packages = {
   'dsh-agent-tool-bridge': 'agent-tool-bridge',
   'dsh-runtime-acp': 'runtime-acp',
   'dsh-runtime-llm': 'runtime-llm',
+  'dsh-agent-delegation': 'agent-delegation',
   'dsh-agent-catalog': 'agent-catalog',
   'dsh-agent-deveco': 'agent-deveco',
   'dsh-agent-mode': 'agent-mode',
@@ -45,6 +48,7 @@ const coreVendorPackages = [
   'dsh-agent-tool-bridge',
   'dsh-runtime-acp',
   'dsh-runtime-llm',
+  'dsh-agent-delegation',
   'dsh-agent-catalog',
   'dsh-agent-mode',
 ]
@@ -99,24 +103,6 @@ function buildOutput(name) {
   return join(root, 'packages', directory, 'dist', 'index.js')
 }
 
-function newestMtime(directory) {
-  if (!existsSync(directory)) return 0
-  let newest = 0
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const path = join(directory, entry.name)
-    if (entry.isDirectory()) {
-      newest = Math.max(newest, newestMtime(path))
-    } else {
-      try {
-        newest = Math.max(newest, statSync(path).mtimeMs)
-      } catch {
-        // Concurrent cleanup of a generated file should not mask a real stale check.
-      }
-    }
-  }
-  return newest
-}
-
 function validateBuildOutputs() {
   const missing = Object.keys(packages).filter((name) =>
     !buildless.has(name) && !existsSync(buildOutput(name)))
@@ -127,20 +113,17 @@ function validateBuildOutputs() {
   }
   for (const name of Object.keys(packages)) {
     const source = join(root, 'packages', packages[name])
-    if (buildless.has(name)) {
-      const needed = ['index.js', 'client.js']
-      const absent = needed.filter((file) => !existsSync(join(source, file)))
-      if (absent.length > 0) {
-        throw new Error(`Missing buildless sources for ${name}: ${absent.join(', ')}`)
+    try {
+      if (buildless.has(name)) {
+        verifyPackageBuildManifest(source, {
+          inputs: ['package.json', 'index.js', 'client.js'],
+          outputs: ['index.js', 'client.js'],
+        })
+      } else {
+        verifyPackageBuildManifest(source, { inputs: ['src'], outputs: ['dist'] })
       }
-      continue
-    }
-    const newestSource = newestMtime(join(source, 'src'))
-    const newestDist = newestMtime(join(source, 'dist'))
-    if (newestDist < newestSource) {
-      throw new Error(
-        `Stale build output for ${name}; run "node scripts/workspace.mjs build" before staging.`,
-      )
+    } catch (error) {
+      throw new Error(`Build output validation failed for ${name}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 }
@@ -167,7 +150,7 @@ function rewriteVendorDependency(specifier, packageName, vendorPackages, base) {
   return specifier
 }
 
-function vendorOne(name, vendorDir) {
+function vendorOne(name, vendorDir, vendorPackages) {
   const directory = packages[name]
   const source = join(root, 'packages', directory)
   const destination = join(vendorDir, directory)
@@ -188,7 +171,7 @@ function vendorOne(name, vendorDir) {
   for (const [dependency, specifier] of Object.entries(manifest.dependencies ?? {})) {
     if (typeof specifier === 'string' && specifier.startsWith('workspace:')) {
       manifest.dependencies[dependency] = rewriteVendorDependency(
-        specifier, dependency, coreVendorPackages.concat(['dsh-agent-deveco']), '../',
+        specifier, dependency, vendorPackages, '../',
       )
     }
   }
@@ -201,7 +184,7 @@ function stageRuntimePackages(bundleDir, vendorPackages) {
   const vendorDir = join(bundleDir, 'vendor')
   mkdirSync(vendorDir, { recursive: true })
   for (const name of vendorPackages) {
-    vendorOne(name, vendorDir)
+    vendorOne(name, vendorDir, vendorPackages)
     console.log(`vendored ${name} -> ${bundleDir.split(/[\\/]/).pop()}/vendor/${packages[name]}`)
   }
 
@@ -213,7 +196,19 @@ function stageRuntimePackages(bundleDir, vendorPackages) {
   // packages; the ACP SDK is not part of that installation.
   const modulesDir = join(bundleDir, 'node_modules')
   for (const name of vendorPackages) {
-    cpSync(join(vendorDir, packages[name]), join(modulesDir, name), { recursive: true })
+    const target = join(modulesDir, name)
+    cpSync(join(vendorDir, packages[name]), target, { recursive: true })
+    // The vendor/ copy keeps relative links for its flattened directory layout
+    // (../runtime). Under node_modules every bundled package is addressed by
+    // its package name, so rewrite those links to file:../<package-name>.
+    const manifest = readJson(join(target, 'package.json'))
+    for (const [dependency, specifier] of Object.entries(manifest.dependencies ?? {})) {
+      if (vendorPackages.includes(dependency)
+        && (typeof specifier !== 'string' || !specifier.startsWith('workspace:'))) {
+        manifest.dependencies[dependency] = `file:../${dependency}`
+      }
+    }
+    writeJson(join(target, 'package.json'), manifest)
   }
   if (vendorPackages.includes('dsh-runtime-acp')) {
     const acpSdk = join(root, 'node_modules', '@agentclientprotocol', 'sdk')
@@ -227,7 +222,6 @@ function stageRuntimePackages(bundleDir, vendorPackages) {
 
 function stageDevBundle(spec, outRoot) {
   const bundleDir = join(outRoot, spec.output)
-  rmSync(bundleDir, { recursive: true, force: true })
   stageRuntimePackages(bundleDir, spec.vendorPackages)
 
   const metaSource = join(root, 'packages', spec.metaDir)
@@ -257,7 +251,6 @@ function patchRowIds(text) {
 
 function stageReleaseBundle(outRoot) {
   const bundleDir = join(outRoot, 'dsh-agents-bundle')
-  rmSync(bundleDir, { recursive: true, force: true })
   const vendorPackages = [...coreVendorPackages, 'dsh-agent-deveco']
   stageRuntimePackages(bundleDir, vendorPackages)
 
@@ -420,20 +413,64 @@ export function stageLocalBundles({ mode = 'release', outRoot = defaultOutRoot }
   if (mode !== 'release' && mode !== 'split') {
     throw new Error(`unknown staging mode ${JSON.stringify(mode)}`)
   }
+  const distRoot = join(root, 'dist')
+  const resolvedOutRoot = resolve(outRoot)
+  const relativeOut = relative(distRoot, resolvedOutRoot)
+  if (relativeOut.startsWith(`..${sep}`) || relativeOut === '..' || isAbsolute(relativeOut)) {
+    throw new Error(`outRoot must stay inside the workspace dist directory (${distRoot})`)
+  }
+  if (resolvedOutRoot === root) {
+    throw new Error('outRoot must not replace the workspace itself')
+  }
   validateBuildOutputs()
-  mkdirSync(outRoot, { recursive: true })
+  mkdirSync(resolvedOutRoot, { recursive: true })
+  const tempRoot = mkdtempSync(join(resolvedOutRoot, '.stage-'))
   const outputs = []
-  if (mode === 'release') {
-    rmSync(join(outRoot, 'dsh-agent-deveco-bundle'), { recursive: true, force: true })
-    const bundleDir = stageReleaseBundle(outRoot)
-    validateReleaseBundle(bundleDir)
-    outputs.push(bundleDir)
-  } else {
-    for (const spec of devBundles) {
-      outputs.push(stageDevBundle(spec, outRoot))
+  try {
+    if (mode === 'release') {
+      const stagedBundle = stageReleaseBundle(tempRoot)
+      validateReleaseBundle(stagedBundle)
+      const finalBundle = join(resolvedOutRoot, 'dsh-agents-bundle')
+      replaceStagedDirectory(stagedBundle, finalBundle)
+      rmSync(join(resolvedOutRoot, 'dsh-agent-deveco-bundle'), { recursive: true, force: true })
+      outputs.push(finalBundle)
+    } else {
+      const staged = devBundles.map((spec) => ({
+        spec,
+        dir: stageDevBundle(spec, tempRoot),
+      }))
+      for (const { spec, dir } of staged) {
+        const finalDir = join(resolvedOutRoot, spec.output)
+        replaceStagedDirectory(dir, finalDir)
+        outputs.push(finalDir)
+      }
     }
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
   }
   return { mode, outputs }
+}
+
+function replaceStagedDirectory(stagedDir, finalDir) {
+  const backupDir = `${finalDir}.previous-${process.pid}-${Date.now()}`
+  let movedPrevious = false
+  if (existsSync(finalDir)) {
+    renameSync(finalDir, backupDir)
+    movedPrevious = true
+  }
+  try {
+    renameSync(stagedDir, finalDir)
+  } catch (error) {
+    if (movedPrevious) {
+      try {
+        renameSync(backupDir, finalDir)
+      } catch {
+        // Preserve the original staging error; the backup path remains visible.
+      }
+    }
+    throw error
+  }
+  if (movedPrevious) rmSync(backupDir, { recursive: true, force: true })
 }
 
 function parseArgs(argv) {

@@ -293,7 +293,7 @@ export async function startToolBridgeServer(
   const endpointPath = `/mcp/${token}`
   const mcpSessionId = randomBytes(16).toString('hex')
   const serverName = options.serverName ?? 'dsh'
-  const version = options.version ?? '0.1.7'
+  const version = options.version ?? '0.2.0-alpha.1'
   const toolTimeoutMs = options.toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS
   const maxConcurrentRequests = options.maxConcurrentRequests ?? DEFAULT_MAX_CONCURRENT_REQUESTS
   const expectedPath = Buffer.from(endpointPath)

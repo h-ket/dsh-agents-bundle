@@ -1,6 +1,6 @@
-# DSH Agents v0.1.7 验收清单
+# DSH Agents v0.1.7 历史验收清单（内部检查点）
 
-> **Fork 后状态（2026-12-19）：仅适用于 v0.1.7 实现基线的历史验收。** 新主线及阶段通过门槛见[方向基线](direction.md)、[路线图](roadmap.md)和[受管委托运行时设计](design/governed-delegation.md)。本清单中的命令、测试基线、能力声明与开放项仍可用于核对 v0.1.7，不代表新路线验收，也不要求继续完成旧展望后再启动 R0/R1。
+> **Fork 后状态（更新至 2026-12-23）：仅适用于 v0.1.7 内部检查点的历史验收。** v0.1.7 不是稳定发布；当前版本为 `0.2.0-alpha.1` 实验预发布。新主线及阶段门槛见[方向基线](direction.md)、[路线图](roadmap.md)、[R1 路由设计](design/workflow-routing.md)与[七审处置记录](multi-model-review.md)。本清单中的命令、测试基线、能力声明与开放项仅用于核对 v0.1.7，不代表新路线/alpha.1 验收。
 
 当前安装包：内部检查点 `dist/local/dsh-agents-bundle`（`0.1.7`），顶层 patch 由 `subbundles/core` 和 `subbundles/agent-deveco` 组成。开发期可用 `--split` 生成独立 bundle。v0.1.x 不作为正式发布版本。
 

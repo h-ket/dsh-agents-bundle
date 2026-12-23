@@ -16,6 +16,28 @@ function quoteCmd(value: string): string {
   return `"${value.replace(/"/g, '\\"')}"`
 }
 
+const DIAGNOSTIC_SECRET_PATTERNS: readonly RegExp[] = [
+  /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/g,
+  /(?:^|[^A-Za-z0-9])(?:sk|rk)-[A-Za-z0-9_-]{16,}/g,
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\boc_sk_[A-Za-z0-9_-]{16,}\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\b(?:xox[baprs]|xapp)-[A-Za-z0-9-]{10,}\b/g,
+  /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
+]
+
+/** Redact high-confidence secrets and bound the diagnostic tail returned by health/diagnostics. */
+export function redactDiagnosticText(text: string, maxChars = 4096): string {
+  let redacted = text
+  for (const pattern of DIAGNOSTIC_SECRET_PATTERNS) {
+    pattern.lastIndex = 0
+    redacted = redacted.replace(pattern, '[REDACTED]')
+  }
+  return redacted.length <= maxChars ? redacted : redacted.slice(-maxChars)
+}
+
 /**
  * Terminate the spawned ACP CLI and, on Windows, the cmd.exe child tree.
  * Killing only cmd.exe can leave the real CLI process alive and keep an
@@ -171,7 +193,7 @@ export class StdioAcpTransport implements AcpTransport {
   }
 
   diagnostics(): string {
-    return this.stderrTail
+    return redactDiagnosticText(this.stderrTail)
   }
 
   async close(): Promise<void> {

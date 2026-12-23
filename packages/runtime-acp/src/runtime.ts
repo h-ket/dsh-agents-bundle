@@ -570,10 +570,20 @@ export class AcpAgentRuntime implements AgentRuntime {
    * never mutates external session state.
    */
   async listSessions(
-    options?: { readonly cwd?: string },
+    options?: { readonly cwd?: string; readonly signal?: AbortSignal },
   ): Promise<readonly RuntimeSessionSummary[]> {
     this.assertUsable()
+    const signal = options?.signal
+    const ensureNotAborted = (): void => {
+      if (signal?.aborted) {
+        const error = new Error('session/list was cancelled')
+        error.name = 'AbortError'
+        throw error
+      }
+    }
+    ensureNotAborted()
     const connection = await this.ensureConnection()
+    ensureNotAborted()
     const capabilities = this.initializeResponse?.agentCapabilities as
       | { sessionCapabilities?: { list?: unknown } }
       | undefined
@@ -598,10 +608,22 @@ export class AcpAgentRuntime implements AgentRuntime {
     let cursor: string | undefined
     let completed = false
     for (let page = 0; page < 100; page += 1) {
-      const response = await connection.agent.request<RawSessionList>(methods.agent.session.list, {
-        ...(options?.cwd === undefined ? {} : { cwd: options.cwd }),
-        ...(cursor === undefined ? {} : { cursor }),
-      })
+      ensureNotAborted()
+      let response: RawSessionList
+      try {
+        response = await connection.agent.request<RawSessionList>(methods.agent.session.list, {
+          ...(options?.cwd === undefined ? {} : { cwd: options.cwd }),
+          ...(cursor === undefined ? {} : { cursor }),
+        }, signal === undefined ? undefined : { cancellationSignal: signal, stopWaitingOnCancel: true })
+      } catch (error) {
+        if (signal?.aborted) {
+          const aborted = new Error('session/list was cancelled')
+          aborted.name = 'AbortError'
+          throw aborted
+        }
+        throw error
+      }
+      ensureNotAborted()
       if (response === null || typeof response !== 'object' || !Array.isArray(response.sessions)) {
         throw new AgentRuntimeError('PROTOCOL_ERROR', 'session/list returned a malformed response')
       }

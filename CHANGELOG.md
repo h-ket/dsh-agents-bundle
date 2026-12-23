@@ -1,5 +1,49 @@
 # Changelog
 
+## [0.2.0-alpha.1] - 2026-12-23
+
+首个**实验性 alpha 预发布**（非稳定版）。从 v0.1.7 的单 Agent 能力收束，转向**统一主体下的动态多 Agent 工作流优化**：主 Agent 掌握目标、预算、审批和最终验收，按任务结构在本地 DSH 子 Agent、不同模型和受控外部 ACP 之间做最小路由；先交付只读、可验证、默认关闭的薄原型。
+
+### 新增
+
+- **R1 只读路由与薄执行器（`dsh-agent-delegation`，纳入 agents bundle 可选入口）**：
+  - `chooseWorkflowRoute` 及模型工具 `choose_workflow_route`（需 `enableRouteAdvisor: true`，默认关）：规格一致性 → Hy4 Flash；紧凑 SPEC 代码审计 → 外部 ACP（DevEco）；密集审查按 `quality/balanced/speed` 选择 GLM-5.3 / DeepSeek V4.1 Flash / 外部 ACP；`general` 交主 Agent 自己处理。返回理由、证据强度、回退与警告。
+  - `execute_readonly_route`（需 `enableReadonlyExecution: true`，默认关）：按同一路由执行**一个**只读任务；本地 DSH 使用 `ctx.subagents.startActivation` + `spawn`，传 `agentPreset` 和 `agentOptions`，并校验 provider 是 continuable 且声明 `agentPreset`/`agentOptions`；外部 ACP 必须是对应 one-shot provider（`start`，非 continuable）并配置 `snapshotRoot`/`allowedPaths`，执行前后核对快照指纹。代码审查路由要求快照并严格解析/校验 findings JSON；返回输出、validation 与统一 `trace`（traceId、childId/cwd、快照前后 hash、边界、时间、状态/错误；失败/拒绝/取消也有 trace，随工具结果进会话日志，无独立存储；usage 目前为 null）。不自动重试、不授予权限；`general` 返回 `executed:false`。prompt ≤ 65,536 字符、timeout ≤ 20 min、共享并发默认 2/上限 16、出站密钥模式拒绝、诊断脱敏。
+  - 原有 `delegate_review` 快照审查/证据核验路径保留并继续独立开关；包含范围、finding 结构、路径/行号核验及取消/清理。
+- **最小能力 Agent Preset**（`packages/agents-bundle/cordis.patch.yml`，DSH rc.4 原生声明）：
+  - `agents-readonly-review`：只读 persona + `dsh-tool-fs`（`read:true`、`readImage:false`、`write:false`、`edit:false`、`applyPatch:false`）+ `dsh-tool-fs-search`（glob/grep）；通过 `dsh-agent-delegation` 的 `presetToolFilter` 调用 `ctx.tools.restrict`，真实请求仅见 `glob/grep/read`。
+  - `agents-spec-consistency`：仅 persona + `presetToolFilter.allow: []`，真实请求工具清单为空。
+  - 关键修正：仅声明 Preset 的 `plugins` 不会隐藏宿主根已注册的工具；因此用公共工具限制 API 做作用域裁剪，避免工具泄漏。
+- **R0 受控实验与 R1 架构文档**：新[方向](docs/direction.md)、[路线图](docs/roadmap.md)、[R1 路由设计](docs/design/workflow-routing.md)、[R0 执行记录](docs/execution-record-r0-workflow-validation.md)、[R1 第一迭代执行记录](docs/execution-record-r1-iteration1.md)；旧[受管委托设计](docs/design/governed-delegation.md)标注为受托执行者边界子设计。
+
+### 变更
+
+- 依赖、类型与探针兼容基线对齐 DSH `0.3.0-rc.4`（`@deepseek-ai/dsh-*` peer/dev 与 lock；根与所有包的 `engines.dsh` 提升为 `>=0.3.0-rc.4 <0.4.0-0`）；`agent-tool-bridge` 默认 `serverInfo.version` 更新为 `0.2.0-alpha.1`。compat-probe 增加 rc.4 scoped `ctx.tools.restrict`/subagent/preset/persona/tool-fs 源码断言，未设置或不可读 runtime 源码时明确 NOT VERIFIED/SKIPPED/PARTIAL。
+- 根与 11 个 workspace 包版本统一为 `0.2.0-alpha.1`，release staging 断言更新。
+- 本机安装与默认启用策略保持保守：bundle 入口可组合，但 `delegate_review`、`choose_workflow_route`、`execute_readonly_route` 都需显式配置才注册。
+
+### 验证与实测
+
+- `node scripts/workspace.mjs verify`：**155/155 测试通过**；`stage-local-bundle` 成功。
+- 在隔离 DSH `0.3.0-rc.4` profile（有效模型凭证；未改 desktop profile）完成真实只读 smoke：
+  - `spec-consistency` → `spawn` → `agents-spec-consistency`/`hy4-flash`：子请求工具 `[]`；外层 18.25 s；子 Agent 4.38 s / 1,302 totalTokens；返回 5 个真实冲突 + 1 个过度推断（§2）。
+  - `compact-code-review` → 官方 `acp` provider → DevEco：外层 33.09 s，trace 20.33 s；5/5 命中 C1 预置缺陷，快照未变，主 Agent 19,219 totalTokens；一次外层驱动未调工具即作答的无效尝试被弃用，重试有效。
+  - `dense-code-review/balanced` → `spawn` → `agents-readonly-review`/`deepseek-v4.1-flash`：子请求工具仅 `glob/grep/read`；正确指出 `src/tokenBucket.js:20` 的容量缺陷；外层 19.78 s，trace 9.92 s。
+- 实测确认工具限制前后子 Agent 可见工具从 27 个宿主工具降至 `[]` 或 `["glob","grep","read"]`；子 Agent 用量分别从 7,358 → 1,302、23,518 → 9,182 totalTokens（同合成任务的观察，不是通用节省承诺）。
+
+### 已知限制
+
+- 仅是**实验性 alpha**：真实用户任务、重复采用、独立新任务泛化、美元成本和稳定净收益仍未验证；不得据此宣称产品收益或进入 R2。
+- 无自动分类器、无跨运行学习、无并行/动态图重排、可视化元编排、写委托/审批自动化、`ralph`/goal/job/compaction 自动编排。
+- 外部 ACP 的原生工具不受 DSH 权限控制；插件无法检查或强制外部 provider 权限模式，必须由部署方配置 reject；安全还依赖无权修改仓库的一次性快照、前后指纹、调用方验收。快照逐次 lstat/native realpath 复验、去符号链接/非常规文件、限制文件数与字节、包含 mode bits；但范围外写入、命令/网络副作用、还原写和单文件读取 TOCTOU 不能由内容哈希证明。
+- 真实 smoke 是每路径 1 个有效合成样本；DSH 模型无美元单价；外部 ACP 用量未进入当前 trace。
+- 本版本不做正式稳定发布、不推送远端；本地提交并打 annotated tag `v0.2.0-alpha.1`。此前讨论过但从未发布、无 tag 的固定只读审查草稿已止损取消、不恢复；`0.2.0-alpha.1` 按新方向重新界定为 R1 首个实验预发布，不包含旧固定规则或 `v0.2 原生团队`计划。
+
+### 七审问题处置（2026-12-23，详见 `docs/multi-model-review.md`）
+
+- **Q1** provider 能力/形状强校验（本地 continuable+capabilities；外部 one-shot+start）；**Q2** 文档与 trace 如实降级：外部权限 `reject` 是部署前提、插件不检查/不强制；**Q3** 快照指纹改为逐次 lstat/native realpath 复验、拒绝/跳过符号链接与非常规文件（含 Windows junction）、拒绝 scope 目录替换、加入 mode bits、2,000 文件/32 MiB 上限；**Q4** 全包 engines 与 compat-probe rc.4 门禁；**Q5** 修正 direction 矛盾与随包 release README 至 alpha.1 并加断言。
+- **Q6** `presetToolFilter` 拒绝 `run_code`/空规则，缺少或作用域不可用 `ctx.tools.restrict` 时包装 `DELEGATION_TOOL_RESTRICTION_UNAVAILABLE` 并补测试；**Q7** 统一成功/失败/拒绝/中止/未派发 trace；**Q8** 并发预算与 timeout/prompt 上限（无美元熔断，文档明说人工门禁）；**Q9** 出站密钥扫描拒绝 + runtime-acp 诊断脱敏限长；**Q10** 严格 findings JSON、路径/字段/输出/scope 上限、执行器代码审查校验；**Q11** `session/list` AbortSignal/页间取消、`releaseSession`/`dispose` 有界等待与迟到清理、清绑定 best-effort close；**Q12** `..notes` 路径、NUL 校验、native realpath/排序；**Q13** README/路线图/历史文档计数与状态校订；**Q14** 构建清单内容哈希、原子暂存替换、outRoot 边界、node_modules 内部依赖重写、vendor allow-list、最小 CI、清理 `.tmp` 会话转储；**Q15** 单次 dispose、真实已发布 activation 中止测试、外部中止/预算/provider/预设失败负路径、routing 注释改指文档。
+
 ## [0.1.7] - 2026-12-17
 
 内部开发检查点（非正式发布）。主题是“**单 Agent 能力收束**”：在 v0.1.6 可信底座上补上只读上下文桥、凭据环境引用和会话核对，随后 v0.1.8 只做封版、体验清理与真实验收。

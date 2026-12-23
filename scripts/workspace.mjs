@@ -2,10 +2,11 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { writePackageBuildManifest } from './build-manifest.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc')
-const buildOrder = ['runtime', 'agent-tool-bridge', 'runtime-acp', 'runtime-llm', 'agent-catalog', 'agent-deveco', 'pack-harmonyos']
+const buildOrder = ['runtime', 'agent-tool-bridge', 'runtime-acp', 'runtime-llm', 'agent-delegation', 'agent-catalog', 'agent-deveco', 'pack-harmonyos']
 const testOnly = ['agents-bundle', 'agent-deveco-bundle', 'agent-mode']
 const command = process.argv[2] ?? 'verify'
 
@@ -24,7 +25,15 @@ function build() {
     const cwd = join(root, 'packages', packageName)
     console.log(`\n[build] ${packageName}`)
     run([tsc, '-p', 'tsconfig.json'], cwd)
+    writePackageBuildManifest(cwd, { inputs: ['src'], outputs: ['dist'] })
   }
+  // The client package is intentionally buildless; record its content hashes
+  // so staging can detect stale or edited-by-hand outputs without mtime checks.
+  const buildless = join(root, 'packages', 'agent-mode')
+  writePackageBuildManifest(buildless, {
+    inputs: ['package.json', 'index.js', 'client.js'],
+    outputs: ['index.js', 'client.js'],
+  })
 }
 
 function typecheck() {

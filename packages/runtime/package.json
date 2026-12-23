@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-runtime",
-  "version": "0.1.7",
+  "version": "0.2.0-alpha.1",
   "description": "Core Agent Runtime registry and contract for DeepSeek Harness.",
   "type": "module",
   "main": "./dist/index.js",
@@ -21,10 +21,13 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "license": "MIT",
+  "engines": {
+    "dsh": ">=0.3.0-rc.4 <0.4.0-0"
+  },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.2.0"
+    "@deepseek-ai/cordis": "~4.2.1"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "~4.2.0"
+    "@deepseek-ai/cordis": "~4.2.1"
   }
 }

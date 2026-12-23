@@ -135,6 +135,11 @@ export interface AgentRuntimeLlmAdapterOptions {
   readonly resolveMcpServers?: (
     dshSessionId: string,
   ) => Promise<readonly RuntimeMcpServer[] | undefined> | readonly RuntimeMcpServer[] | undefined
+  /**
+   * Maximum wait for an aborted initialization to settle during release/dispose.
+   * Defaults to 5000 ms so a stuck external agent cannot block cleanup forever.
+   */
+  readonly initializationStopTimeoutMs?: number
 }
 
 interface RouteEntry {
@@ -537,6 +542,21 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function waitBounded(promise: Promise<unknown>, milliseconds: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (value: boolean): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const timer = setTimeout(() => finish(false), Math.max(0, milliseconds))
+    timer.unref?.()
+    promise.then(() => finish(true), () => finish(true))
+  })
+}
+
 async function removeSessionBinding(
   store: RuntimeLlmSessionBindingStore,
   dshSessionId: string,
@@ -692,7 +712,8 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
     this.disposed = true
     const initializing = [...this.initializing.values()]
     for (const pending of initializing) pending.controller.abort('adapter disposed')
-    await Promise.allSettled(initializing.map((pending) => pending.done))
+    await Promise.all(initializing.map((pending) => waitBounded(pending.done, this.initializationStopTimeoutMs())))
+    this.initializing.clear()
     const entries = [...this.sessions.values()]
     this.sessions.clear()
     for (const entry of entries) entry.activeController?.abort('adapter disposed')
@@ -704,13 +725,19 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
     const initializing = this.initializing.get(dshSessionId)
     if (initializing !== undefined) {
       initializing.controller.abort('session released')
-      await initializing.done.catch(() => {})
+      await waitBounded(initializing.done, this.initializationStopTimeoutMs())
+      if (this.initializing.get(dshSessionId) === initializing) this.initializing.delete(dshSessionId)
     }
     const entry = this.sessions.get(dshSessionId)
     if (entry === undefined) return
     entry.activeController?.abort('session released')
     this.sessions.delete(dshSessionId)
     await this.options.runtime.close(entry.runtimeSessionId)
+  }
+
+  private initializationStopTimeoutMs(): number {
+    const configured = this.options.initializationStopTimeoutMs
+    return typeof configured === 'number' && Number.isFinite(configured) && configured >= 0 ? configured : 5000
   }
 
   override async *stream(options: GenerateOptions): AsyncGenerator<StreamChunk> {
@@ -783,6 +810,13 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
           targetReasoningEffort,
           controller.signal,
         )
+        if (controller.signal.aborted) {
+          await this.options.runtime.close(entry.runtimeSessionId).catch(() => {})
+          throw runtimeFailure(
+            'RUNTIME_SESSION_RELEASED',
+            `DSH session ${dshSessionId} was released before its external session was ready.`,
+          )
+        }
         this.sessions.set(dshSessionId, entry)
       } catch (error) {
         throw asLlmError(error, 'RUNTIME_UNAVAILABLE')
@@ -1047,7 +1081,10 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
             if (!definitive && typeof this.options.runtime.listSessions === 'function') {
               let listed: readonly { readonly id: string }[] | undefined
               try {
-                listed = await this.options.runtime.listSessions({ cwd })
+                listed = await this.options.runtime.listSessions({
+                  cwd,
+                  ...(signal === undefined ? {} : { signal }),
+                })
               } catch {
                 if (signal.aborted) {
                   throw releasedError()
@@ -1060,7 +1097,12 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
                 definitive = true
               }
             }
-            if (definitive) await removeSessionBinding(bindings, dshSessionId)
+            if (definitive) {
+              if (stored.runtimeId === this.options.runtime.descriptor.id) {
+                await this.options.runtime.close(stored.runtimeSessionId).catch(() => {})
+              }
+              await removeSessionBinding(bindings, dshSessionId)
+            }
             throw runtimeFailure(
               'RUNTIME_RESUME_FAILED',
               definitive
@@ -1072,6 +1114,9 @@ export class AgentRuntimeLlmAdapter extends LlmAdapter {
           if (restored !== undefined) openedSessionId = restored.id
           ensureActive()
         } else {
+          if (stored.runtimeId === this.options.runtime.descriptor.id) {
+            await this.options.runtime.close(stored.runtimeSessionId).catch(() => {})
+          }
           await removeSessionBinding(bindings, dshSessionId)
           ensureActive()
         }

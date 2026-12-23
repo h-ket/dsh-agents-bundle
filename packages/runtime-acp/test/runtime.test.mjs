@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { agent, methods } from '@agentclientprotocol/sdk'
-import { AcpAgentRuntime, InProcessAcpTransport, StdioAcpTransport } from '../dist/index.js'
+import { AcpAgentRuntime, InProcessAcpTransport, StdioAcpTransport, redactDiagnosticText } from '../dist/index.js'
 
 const cwd = process.cwd()
 
@@ -557,6 +557,55 @@ test('session/list deduplicates ids across pages while preserving first-seen ord
   } finally {
     await runtime.dispose()
   }
+})
+
+test('session/list cancellation stops before dispatch and between paginated pages', async () => {
+  const preAborted = new AbortController()
+  preAborted.abort()
+  const untouched = createFakeAgent()
+  const runtime = new AcpAgentRuntime({
+    id: 'list-cancel-before', displayName: 'List Cancel Before',
+    transport: new InProcessAcpTransport(untouched.app),
+  })
+  try {
+    await assert.rejects(
+      () => runtime.listSessions({ cwd, signal: preAborted.signal }),
+      (error) => error.name === 'AbortError',
+    )
+    assert.equal(untouched.state.listRequests.length, 0)
+  } finally {
+    await runtime.dispose()
+  }
+
+  const controller = new AbortController()
+  const fake = createFakeAgent({
+    listBehavior: () => {
+      controller.abort()
+      return { sessions: [{ sessionId: 'first-page', cwd }], nextCursor: 'next-page' }
+    },
+  })
+  const paginated = new AcpAgentRuntime({
+    id: 'list-cancel-between', displayName: 'List Cancel Between',
+    transport: new InProcessAcpTransport(fake.app),
+  })
+  try {
+    await assert.rejects(
+      () => paginated.listSessions({ cwd, signal: controller.signal }),
+      (error) => error.name === 'AbortError',
+    )
+    assert.equal(fake.state.listRequests.length, 1)
+    assert.equal(fake.state.listRequests[0].cursor, undefined)
+  } finally {
+    await paginated.dispose()
+  }
+})
+
+test('diagnostic text redacts high-confidence secrets and bounds the tail', () => {
+  const secret = `sk-${'c'.repeat(24)}`
+  const rendered = redactDiagnosticText(`${'x'.repeat(6000)} stderr echoed ${secret}`)
+  assert.equal(rendered.includes(secret), false)
+  assert.match(rendered, /\[REDACTED\]/)
+  assert.equal(rendered.length, 4096)
 })
 
 test('transport close during env resolution aborts the provider and never spawns', async () => {

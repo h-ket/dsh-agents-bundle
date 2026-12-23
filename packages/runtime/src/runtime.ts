@@ -20,7 +20,7 @@ export interface AgentRuntime {
   createSession(options: RuntimeSessionOptions): Promise<RuntimeSession>
   resumeSession?(sessionId: string, options?: Partial<RuntimeSessionOptions>): Promise<RuntimeSession>
   /** Optional session listing used for reconciliation when the runtime supports it. */
-  listSessions?(options?: { readonly cwd?: string }): Promise<readonly RuntimeSessionSummary[]>
+  listSessions?(options?: { readonly cwd?: string; readonly signal?: AbortSignal }): Promise<readonly RuntimeSessionSummary[]>
   prompt(
     sessionId: string,
     input: RuntimePromptInput,
