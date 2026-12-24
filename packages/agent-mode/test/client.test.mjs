@@ -436,7 +436,10 @@ test('maps Host-load and probe errors to initialization-friendly messages', () =
     plugin.__test.catalogErrorMessage('transport failure for /dsh-agents/list: HTTP 405', t),
     'hostNotReady',
   )
-  assert.equal(plugin.__test.catalogErrorMessage('boom', t), 'loadError:{"message":"boom"}')
+  assert.equal(plugin.__test.catalogErrorMessage('boom', t), 'errorRequestFailed')
+  assert.equal(plugin.__test.catalogErrorMessage('boom', t, 'invalid-agent'), 'errorInvalidAgent')
+  assert.equal(plugin.__test.catalogErrorMessage('boom', t, 'unknown-endpoint'), 'errorUnknownEndpoint')
+  assert.equal(plugin.__test.catalogErrorMessage('boom', t, 'toString'), 'errorRequestFailed')
   assert.equal(
     plugin.__test.probeErrorMessage(Object.assign(new Error('slow'), { code: 'probe-timeout' }), t),
     'testTimeout',
@@ -445,7 +448,13 @@ test('maps Host-load and probe errors to initialization-friendly messages', () =
     plugin.__test.probeErrorMessage(Object.assign(new Error('cancelled'), { code: 'probe-cancelled' }), t),
     'testCancelled',
   )
-  assert.equal(plugin.__test.probeErrorMessage(new Error('ENOENT'), t), 'ENOENT')
+  assert.equal(plugin.__test.probeErrorMessage(new Error('ENOENT'), t), 'errorRequestFailed')
+  assert.equal(
+    plugin.__test.probeErrorMessage(Object.assign(new Error('owner required'), { code: 'permission-denied' }), t),
+    'errorPermissionDenied',
+  )
+  assert.equal(plugin.__test.localizedErrorMessage({ code: 'internal', message: 'raw detail' }, t), 'errorInternal')
+  assert.equal(plugin.__test.localizedErrorMessage({ code: '__proto__', message: 'raw detail' }, t), 'errorRequestFailed')
 })
 
 test('distinguishes runtime-affecting edits from metadata-only edits', () => {
@@ -530,4 +539,5 @@ test('catalog store refreshes, saves, and reports RPC failures', async () => {
   await failing.refresh()
   assert.equal(failing.getSnapshot().status, 'error')
   assert.match(failing.getSnapshot().error, /owner required/)
+  assert.equal(failing.getSnapshot().errorCode, 'denied')
 })

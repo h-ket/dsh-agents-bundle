@@ -73,7 +73,7 @@ node scripts/stage-local-bundle.mjs
 - **只读，不写不审批**：不实现文件写入、shell/命令执行、Goal 修改、审批自动化、自动美元熔断、自动演练/学习或通用多 Agent 控制台。
 - **外部 ACP 权限是部署前提**：插件无法检查或强制外部 provider 的原生权限模式；必须由部署方配置为 `reject` 并使用一次性只读快照。外部执行器前还需显式确认 `acknowledgeExternalPermissionPrerequisite: true`；该确认是声明，不是安全证明。快照指纹不证明范围外/网络/命令副作用不存在，也不消除单文件 TOCTOU。
 - **R1 没有证明净收益**：加固后合成 paired smoke 中 routed 与固定单 Agent 基线同为 11 TP/0 FN，但 routed 多 3 FP、更慢且可计量 token 更多；外部 ACP token 未知。全部路由为默认关闭的实验 pilot，不进入 R2/R3。
-- **主线质量债**：CI/真实 GUI 验收、错误文案本地化、部分历史文档与占位包仍在 alpha.3 收尾；不宣称生产可用或稳定版。
+- **主线质量债**：CI/真实 GUI 验收、真实接入记录、剩余 Host 细分错误/多语言文案与占位包归属仍在 alpha.3 收尾；首批 README 历史分层和用户可见错误/标签本地化已完成，不宣称生产可用或稳定版。
 
 ## 文档与历史
 

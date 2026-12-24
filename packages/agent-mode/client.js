@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
     const NATIVE_AGENT_ID = 'dsh-native'
     const AGENT_CATALOG_CHANNEL = '/dsh-agents'
     const AGENT_LOCALE_NAMESPACE = 'dsh-agent-mode'
-    const EMPTY_CATALOG = { status: 'idle', agents: [], error: '' }
+    const EMPTY_CATALOG = { status: 'idle', agents: [], error: '', errorCode: '' }
 
     const AGENT_LOCALE_EN = {
       nav: 'Agents',
@@ -92,11 +92,31 @@ window.__ModuleLoader__.load({
       cancel: 'Cancel',
       testSuccess: 'Connection OK: {modeCount} modes, {modelCount} models.',
       saved: 'Agent saved.',
-      savedWithActivationError: 'Saved, but activation failed: {message}',
+      savedWithActivationError: 'Saved, but activation could not be confirmed. Test the connection or restart DSH.',
       removed: 'Agent removed.',
       removeConfirm: 'Remove agent "{name}"? Existing sessions using its providers may stop working.',
       saveRestartConfirm: 'Save changes to "{name}"? Its runtime will restart and active sessions using it may be interrupted.',
       footerNote: 'Only ACP-capable agents are supported in this version.',
+      labelAgent: 'Agent',
+      labelMode: 'Mode',
+      labelModel: 'Model',
+      labelEffort: 'Effort',
+      labelDshPreset: 'DSH preset',
+      labelPreset: 'Preset',
+      labelDefaultEffort: 'Default',
+      labelNoModels: 'No models available',
+      labelNoReasoning: 'This model provides no reasoning effort levels',
+      nativeDescription: 'Native DSH models and presets',
+      errorInvalidAgent: 'Agent configuration is invalid. Check the fields and try again.',
+      errorInvalidBackend: 'The selected Agent backend is unavailable.',
+      errorInvalidConfig: 'Agent configuration is invalid.',
+      errorUnknownAgent: 'This Agent no longer exists. Refresh and try again.',
+      errorUnsupportedProtocol: 'Only ACP Agents are supported.',
+      errorPermissionDenied: 'Access denied. Restart DSH and try again from its own window.',
+      errorUnknownEndpoint: 'The Agents Host is out of date. Fully quit and restart DSH.',
+      errorInternal: 'The Agents Host could not complete the request.',
+      errorRequestFailed: 'The request could not be completed. Check the Host connection and try again.',
+      errorAgentUnavailable: 'This Agent is unavailable. Check its configuration and test the connection.',
     }
 
     const AGENT_LOCALE_ZH = {
@@ -180,11 +200,31 @@ window.__ModuleLoader__.load({
       cancel: '取消',
       testSuccess: '连接成功：{modeCount} 个模式，{modelCount} 个模型。',
       saved: 'Agent 已保存。',
-      savedWithActivationError: '已保存，但激活失败：{message}',
+      savedWithActivationError: '已保存，但尚无法确认激活成功。请测试连接或重启 DSH。',
       removed: 'Agent 已删除。',
       removeConfirm: '删除 Agent“{name}”？正在使用其 provider 的会话可能无法继续。',
       saveRestartConfirm: '保存对“{name}”的更改？该 Agent 的运行时会重建，正在使用它的会话可能中断。',
       footerNote: '当前版本仅支持 ACP 协议的 Agent。',
+      labelAgent: 'Agent',
+      labelMode: '模式',
+      labelModel: '模型',
+      labelEffort: '思考档位',
+      labelDshPreset: 'DSH 预设',
+      labelPreset: '预设',
+      labelDefaultEffort: '默认',
+      labelNoModels: '暂无可用模型',
+      labelNoReasoning: '此模型没有可选的思考档位',
+      nativeDescription: 'DSH 原生模型与预设',
+      errorInvalidAgent: 'Agent 配置无效。请检查字段后重试。',
+      errorInvalidBackend: '所选 Agent 后端不可用。',
+      errorInvalidConfig: 'Agent 配置无效。',
+      errorUnknownAgent: '该 Agent 已不存在。请刷新后重试。',
+      errorUnsupportedProtocol: '当前仅支持 ACP 协议的 Agent。',
+      errorPermissionDenied: '没有访问权限。请从 DSH 窗口完整重启后重试。',
+      errorUnknownEndpoint: 'Agents Host 版本过旧。请完整退出并重启 DSH。',
+      errorInternal: 'Agents Host 无法完成该请求。',
+      errorRequestFailed: '无法完成请求。请检查 Host 连接后重试。',
+      errorAgentUnavailable: '该 Agent 当前不可用。请检查配置并测试连接。',
     }
 
     const AGENT_LOCALE_DICTIONARIES = {
@@ -434,12 +474,13 @@ window.__ModuleLoader__.load({
       return raw
     }
 
-    function currentModelLabel(groups, current, externalProviderIds) {
-      if (!current) return 'Model'
+    function currentModelLabel(groups, current, externalProviderIds, t) {
+      const fallback = typeof t === 'function' ? t('labelModel') : 'Model'
+      if (!current) return fallback
       const group = groups.find((candidate) => candidate.id === current.provider)
       const model = group?.models?.find((candidate) => candidate.id === current.model)
       if (model) return modelDisplayName(group, model, externalProviderIds?.has(group.id) === true)
-      const raw = current.model || 'Model'
+      const raw = current.model || fallback
       const slash = raw.indexOf('/')
       return slash > 0 ? raw.slice(slash + 1) : raw
     }
@@ -580,7 +621,7 @@ window.__ModuleLoader__.load({
     }
 
     function createCatalogStore(connection) {
-      let snapshot = { status: 'idle', agents: [], error: '' }
+      let snapshot = { status: 'idle', agents: [], error: '', errorCode: '' }
       let generation = 0
       const listeners = new Set()
 
@@ -614,6 +655,7 @@ window.__ModuleLoader__.load({
           status: 'loading',
           agents: snapshot.agents,
           error: '',
+          errorCode: '',
         })
         return (async () => {
           try {
@@ -623,6 +665,7 @@ window.__ModuleLoader__.load({
                 status: 'ready',
                 agents: Array.isArray(value?.agents) ? value.agents : [],
                 error: '',
+                errorCode: '',
               })
             }
           } catch (reason) {
@@ -631,6 +674,7 @@ window.__ModuleLoader__.load({
                 status: 'error',
                 agents: snapshot.agents,
                 error: errorMessage(reason),
+                errorCode: reason && typeof reason.code === 'string' ? reason.code : '',
               })
             }
           }
@@ -679,7 +723,8 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function deriveView(view, catalog = EMPTY_CATALOG) {
+    function deriveView(view, catalog = EMPTY_CATALOG, t) {
+      const label = (key, fallback) => typeof t === 'function' ? t(key) : fallback
       const groups = view.modelState?.groups ?? []
       const current = view.modelState?.current ?? null
       const catalogAgents = Array.isArray(catalog?.agents) ? catalog.agents : []
@@ -703,7 +748,7 @@ window.__ModuleLoader__.load({
       const nativeAgent = {
         id: NATIVE_AGENT_ID,
         name: 'DSH',
-        description: 'Native DSH models and presets',
+        description: label('nativeDescription', 'Native DSH models and presets'),
         source: 'native',
         protocol: 'native',
         modes: nativeModes,
@@ -721,7 +766,8 @@ window.__ModuleLoader__.load({
           ?? nativeModes.find((mode) => mode.id === defaultDshPreset)
           ?? nativeModes[0])
       const agentLabel = isExternal ? currentAgent.name : 'DSH'
-      const modeLabel = currentMode?.label || (isExternal ? 'Mode' : currentDshPreset || 'Preset')
+      const modeLabel = currentMode?.label
+        || (isExternal ? label('labelMode', 'Mode') : currentDshPreset || label('labelPreset', 'Preset'))
       return {
         groups,
         current,
@@ -939,11 +985,12 @@ window.__ModuleLoader__.load({
     }
 
     function AgentModeControl(props) {
-      const { sessionId, face, useDocumentPortal } = props
+      const { sessionId, face, useDocumentPortal, t: translate } = props
+      const t = typeof translate === 'function' ? translate : (key) => AGENT_LOCALE_EN[key] ?? key
       const Portal = typeof useDocumentPortal === 'function' ? useDocumentPortal() : React.Fragment
       const view = useSessionView(sessionId, face)
       const catalog = useCatalog(face)
-      const data = deriveView(view, catalog)
+      const data = deriveView(view, catalog, t)
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
       const memory = useRef(new Map())
@@ -985,7 +1032,7 @@ window.__ModuleLoader__.load({
       const agentOptions = data.agents.map((agent) => ({
         id: agent.id,
         label: agent.name,
-        description: agent.source === 'native' ? 'Native DSH models and presets' : agent.description,
+        description: agent.source === 'native' ? t('nativeDescription') : agent.description,
       }))
       const modeOptions = (data.currentAgent?.modes ?? []).map((mode) => ({
         id: mode.id,
@@ -1004,7 +1051,7 @@ window.__ModuleLoader__.load({
         try {
           await action()
         } catch (reason) {
-          setError(errorMessage(reason))
+          setError(localizedErrorMessage(reason, t))
         } finally {
           setBusy(false)
         }
@@ -1068,7 +1115,7 @@ window.__ModuleLoader__.load({
             glyph: '◎',
             label: agentLabel,
             labelClass: 'dsh-am-agentLabel',
-            title: 'Agent',
+            title: t('labelAgent'),
             disabled: busy || agentLocked,
             locked: agentLocked,
             options: agentOptions,
@@ -1080,7 +1127,7 @@ window.__ModuleLoader__.load({
             glyph: '◈',
             label: modeLabel,
             labelClass: 'dsh-am-modeLabel',
-            title: data.currentAgentIsExternal ? 'Mode' : 'DSH preset',
+            title: data.currentAgentIsExternal ? t('labelMode') : t('labelDshPreset'),
             disabled: busy || modeLocked,
             locked: modeLocked,
             options: modeOptions,
@@ -1103,6 +1150,7 @@ window.__ModuleLoader__.load({
         selectedModelId,
         onSelectModel,
         onSelectEffort,
+        t,
       } = props
       const [open, setOpen] = useState(false)
       const [pane, setPane] = useState('root')
@@ -1200,7 +1248,7 @@ window.__ModuleLoader__.load({
             role: 'menuitem',
             className: 'dsh-am-cell',
             onClick: () => setPane('model'),
-          }, h('span', { className: 'dsh-am-cellLabel' }, 'Model'),
+          }, h('span', { className: 'dsh-am-cellLabel' }, t('labelModel')),
           h('span', { className: 'dsh-am-cellValue' }, modelLabel),
           h(ChevronRight)),
           hasEffort
@@ -1210,7 +1258,7 @@ window.__ModuleLoader__.load({
               role: 'menuitem',
               className: 'dsh-am-cell',
               onClick: () => setPane('effort'),
-            }, h('span', { className: 'dsh-am-cellLabel' }, 'Effort'),
+            }, h('span', { className: 'dsh-am-cellLabel' }, t('labelEffort')),
             h('span', { className: 'dsh-am-cellValue' }, effortLabel),
             h(ChevronRight))
             : null,
@@ -1218,11 +1266,11 @@ window.__ModuleLoader__.load({
       } else if (pane === 'model') {
         menuContent = modelOptions.length > 0
           ? renderMenuOptions(modelOptions, selectedModelId, chooseModel)
-          : h('div', { className: 'dsh-am-empty' }, 'No models available')
+          : h('div', { className: 'dsh-am-empty' }, t('labelNoModels'))
       } else {
         menuContent = effortOptions.length > 0
           ? renderMenuOptions(effortOptions, '__none__', chooseEffort)
-          : h('div', { className: 'dsh-am-empty' }, 'This model provides no reasoning effort levels')
+          : h('div', { className: 'dsh-am-empty' }, t('labelNoReasoning'))
       }
 
       const menu = open && rect !== null
@@ -1252,11 +1300,12 @@ window.__ModuleLoader__.load({
     }
 
     function AgentModelControl(props) {
-      const { sessionId, face, useDocumentPortal, locked } = props
+      const { sessionId, face, useDocumentPortal, locked, t: translate } = props
+      const t = typeof translate === 'function' ? translate : (key) => AGENT_LOCALE_EN[key] ?? key
       const Portal = typeof useDocumentPortal === 'function' ? useDocumentPortal() : React.Fragment
       const view = useSessionView(sessionId, face)
       const catalog = useCatalog(face)
-      const data = deriveView(view, catalog)
+      const data = deriveView(view, catalog, t)
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
 
@@ -1305,7 +1354,7 @@ window.__ModuleLoader__.load({
         if (reasoning.defaultEffort === undefined) {
           effortOptions.push({
             id: '__default__',
-            label: 'Default',
+            label: t('labelDefaultEffort'),
             selected: currentEffort === undefined,
           })
         }
@@ -1320,11 +1369,11 @@ window.__ModuleLoader__.load({
       }
 
       const selectedId = data.current ? modelKey(data.current.provider, data.current.model) : ''
-      const baseLabel = currentModelLabel(data.groups, data.current, data.externalProviderIds)
+      const baseLabel = currentModelLabel(data.groups, data.current, data.externalProviderIds, t)
       const effortName = reasoning?.efforts.find((effort) => effort.id === currentEffort)?.name
       const effortLabel = !hasEffort
         ? ''
-        : (effortName ?? (currentEffort === undefined ? 'Default' : currentEffort))
+        : (effortName ?? (currentEffort === undefined ? t('labelDefaultEffort') : currentEffort))
 
       async function chooseModel(id) {
         if (busy || id === selectedId) return
@@ -1341,7 +1390,7 @@ window.__ModuleLoader__.load({
           )
           await selectDirectorySelection(directory, nextSelection)
         } catch (reason) {
-          setError(errorMessage(reason))
+          setError(localizedErrorMessage(reason, t))
         } finally {
           setBusy(false)
         }
@@ -1361,7 +1410,7 @@ window.__ModuleLoader__.load({
           if (targetEffort !== undefined) selection.reasoningEffort = targetEffort
           await selectDirectorySelection(directory, selection)
         } catch (reason) {
-          setError(errorMessage(reason))
+          setError(localizedErrorMessage(reason, t))
         } finally {
           setBusy(false)
         }
@@ -1384,6 +1433,7 @@ window.__ModuleLoader__.load({
             selectedModelId: selectedId,
             onSelectModel: chooseModel,
             onSelectEffort: chooseEffort,
+            t,
           }),
           error ? h('span', { className: 'dsh-am-status', role: 'status', title: error }, error) : null))
     }
@@ -1531,18 +1581,42 @@ window.__ModuleLoader__.load({
       return /HTTP 405|transport failure|\/dsh-agents|RPC is unavailable|Failed to fetch/i.test(String(message || ''))
     }
 
-    function catalogErrorMessage(message, t) {
+    const ERROR_CODE_KEYS = {
+      'invalid-agent': 'errorInvalidAgent',
+      'invalid-backend': 'errorInvalidBackend',
+      'invalid-config': 'errorInvalidConfig',
+      'unknown-agent': 'errorUnknownAgent',
+      'unsupported-protocol': 'errorUnsupportedProtocol',
+      'permission-denied': 'errorPermissionDenied',
+      'unknown-endpoint': 'errorUnknownEndpoint',
+      'internal': 'errorInternal',
+      'probe-timeout': 'testTimeout',
+      'probe-cancelled': 'testCancelled',
+    }
+
+    function localizedErrorMessage(reason, t) {
+      const code = reason && typeof reason.code === 'string' ? reason.code : undefined
+      if (code !== undefined && Object.prototype.hasOwnProperty.call(ERROR_CODE_KEYS, code)) {
+        return t(ERROR_CODE_KEYS[code])
+      }
+      const message = errorMessage(reason)
+      if (isHostNotReadyError(message)) return t('hostNotReady')
+      return t('errorRequestFailed')
+    }
+
+    function catalogErrorMessage(message, t, code) {
+      if (typeof code === 'string' && Object.prototype.hasOwnProperty.call(ERROR_CODE_KEYS, code)) {
+        return t(ERROR_CODE_KEYS[code])
+      }
       if (!message) return t('loadFailed')
       if (isHostNotReadyError(message)) return t('hostNotReady')
-      return t('loadError', { message })
+      return t('errorRequestFailed')
     }
 
     function probeErrorMessage(reason, t) {
       if (reason && reason.code === 'probe-timeout') return t('testTimeout')
       if (reason && reason.code === 'probe-cancelled') return t('testCancelled')
-      const message = errorMessage(reason)
-      if (isHostNotReadyError(message)) return t('hostNotReady')
-      return message
+      return localizedErrorMessage(reason, t)
     }
 
     function SettingsAgents(props) {
@@ -1817,9 +1891,7 @@ window.__ModuleLoader__.load({
           setEditing(null)
           removeRowTest(draft.id)
           if (saved && !saved.error) markTested(saved.id)
-          setNotice(saved && saved.error
-            ? t('savedWithActivationError', { message: saved.error || '' })
-            : t('saved'))
+          setNotice(saved && saved.error ? t('savedWithActivationError') : t('saved'))
         }, 'save')
       }
 
@@ -1902,7 +1974,7 @@ window.__ModuleLoader__.load({
           return h('section', { className: 'dsh-am-guide', 'aria-label': t('guideTitle') },
             header,
             h('p', { className: 'dsh-am-errorText', role: 'status' },
-              catalogErrorMessage(catalog.error, t)),
+          catalogErrorMessage(catalog.error, t, catalog.errorCode)),
             h('div', { className: 'dsh-am-guideActions' },
               h('button', {
                 type: 'button',
@@ -2000,7 +2072,7 @@ window.__ModuleLoader__.load({
                 : null,
               h('div', { className: 'dsh-am-agentMeta' }, meta),
               h('div', { className: 'dsh-am-agentMeta' }, agent.id),
-              agent.error ? h('div', { className: 'dsh-am-agentError' }, agent.error) : null,
+              agent.error ? h('div', { className: 'dsh-am-agentError' }, t('errorAgentUnavailable')) : null,
               rowTest?.status === 'testing'
                 ? h('div', { className: 'dsh-am-hint' }, t('testing'))
                 : null,
@@ -2048,7 +2120,7 @@ window.__ModuleLoader__.load({
           toolbar,
           catalog.status === 'error' && !showGuide
             ? h('div', { className: 'dsh-am-errorText', role: 'status' },
-              catalogErrorMessage(catalog.error, t),
+            catalogErrorMessage(catalog.error, t, catalog.errorCode),
               ' ',
               h('button', {
                 type: 'button',
@@ -2222,6 +2294,7 @@ window.__ModuleLoader__.load({
         draftToPayload,
         runtimeSettingsChanged,
         isHostNotReadyError,
+        localizedErrorMessage,
         catalogErrorMessage,
         probeErrorMessage,
       },
@@ -2360,7 +2433,7 @@ window.__ModuleLoader__.load({
             name: 'conversation.input.right',
             id: 'agent-mode',
             order: 10,
-            inject: () => ({ face }),
+            inject: () => ({ face, t }),
           }, AgentModeControl))
         } catch (error) {
           console.error('dsh-agent-mode: mode seat registration failed', error)
@@ -2370,7 +2443,7 @@ window.__ModuleLoader__.load({
           ctx.slots.inject('conversation.input.model', () => ctx.slots.register({
             name: 'conversation.input.model',
             priority: -1,
-            inject: () => ({ face }),
+            inject: () => ({ face, t }),
           }, AgentModelControl))
         } catch (error) {
           console.error('dsh-agent-mode: model seat registration failed', error)

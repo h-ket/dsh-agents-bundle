@@ -50,5 +50,5 @@
 ## 4. 当前进度
 
 - 已完成：方向 v0.2；`r1-lab-2` 降级与冻结；alpha.2 的 metadata/依赖闭包/显式外部权限确认/验收清单/CI workflow/本地 169 测试与 smoke/stage。
-- 本版开发中：WP1 真实接入验收待执行；WP2 远端 CI/frozen-lockfile 未验证；WP3 进行中；版本号收尾前保持 `0.2.0-alpha.2`。
+- 本版开发中：WP1 真实接入验收待执行；WP2 远端 CI/frozen-lockfile 未验证；WP3 首批已完成——根 README 精简至 61 行、旧全文归档至 `docs/history/README-alpha3-pre-slim.md`，agent-mode 的 catalog/probe 错误按 Host code 与 locale 本地化（不再暴露原始异常文本）、composer/Model/Effort 标签本地化并清理过期 README 状态；Host 细分错误/其他语言与 `pack-harmonyos` 归属待后续；版本号收尾前保持 `0.2.0-alpha.2`。
 - 后续版本：alpha.3 验收通过后再评估 beta/稳定版；R2/R3 仍不进入。
