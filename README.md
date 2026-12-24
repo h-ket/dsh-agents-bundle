@@ -31,7 +31,7 @@
 | `dsh-agent-deveco` | DevEco Code 默认 Agent 定义与四个 provider 路由（不自行启动 CLI） |
 | `dsh-agent-deveco-bundle` | 开发期独立子 bundle（release 时并入顶层，不单独安装） |
 | `dsh-agent-mode` | 通用客户端 UI：composer Agent/Mode/Model 选择与 Settings Agents 管理页 |
-| `pack-harmonyos` | 历史占位元数据，无领域实现；归属待与 `dsh-harmony-assistant` 确认 |
+| `pack-harmonyos` | 归档占位元数据，无领域实现/不进入发布能力；领域能力归独立 `dsh-harmony-assistant` |
 | `dsh-agents-bundle` | 发布组合入口：一个插件卡片，内部 `core` + `agent-deveco` 两个子 bundle |
 
 ## 构建与验证
@@ -55,7 +55,7 @@ node scripts/project-metadata.mjs  # 当前版本/engines 一致性
 node scripts/stage-local-bundle.mjs [--split]
 ```
 
-截至 2026-12-24 本机基线：**169/169 测试通过**；`smoke-capabilities` 与 release staging 本地通过。远端 CI（Ubuntu/Windows）、Windows 真实验收与 `pnpm install --frozen-lockfile` 结果以实际运行为准，未运行前不能视为通过。
+截至 2026-12-24 本机 Windows 基线：通过 corepack 管理的 pnpm 11.28.5 实跑 `pnpm install --frozen-lockfile`、`pnpm run verify`（**169/169**）、`pnpm run smoke:capabilities`、`pnpm run stage:local` 均退出 0。远端 GitHub Actions（Ubuntu/Windows）与真实 DSH 桌面 GUI 验收尚未执行，不能以本机结果冒充。
 
 ## 本地安装到 DSH
 
@@ -73,7 +73,7 @@ node scripts/stage-local-bundle.mjs
 - **只读，不写不审批**：不实现文件写入、shell/命令执行、Goal 修改、审批自动化、自动美元熔断、自动演练/学习或通用多 Agent 控制台。
 - **外部 ACP 权限是部署前提**：插件无法检查或强制外部 provider 的原生权限模式；必须由部署方配置为 `reject` 并使用一次性只读快照。外部执行器前还需显式确认 `acknowledgeExternalPermissionPrerequisite: true`；该确认是声明，不是安全证明。快照指纹不证明范围外/网络/命令副作用不存在，也不消除单文件 TOCTOU。
 - **R1 没有证明净收益**：加固后合成 paired smoke 中 routed 与固定单 Agent 基线同为 11 TP/0 FN，但 routed 多 3 FP、更慢且可计量 token 更多；外部 ACP token 未知。全部路由为默认关闭的实验 pilot，不进入 R2/R3。
-- **主线质量债**：CI/真实 GUI 验收、真实接入记录、剩余 Host 细分错误/多语言文案与占位包归属仍在 alpha.3 收尾；首批 README 历史分层和用户可见错误/标签本地化已完成，不宣称生产可用或稳定版。
+- **主线质量债**：远端 CI/真实 GUI 验收、真实接入记录、剩余 Host 细分错误/多语言文案仍在 alpha.3 收尾；本地 pnpm 门禁、README 历史分层、用户可见错误/标签本地化与 `pack-harmonyos` 归档占位已完成，不宣称生产可用或稳定版。
 
 ## 文档与历史
 

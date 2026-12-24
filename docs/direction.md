@@ -64,7 +64,7 @@
 - 不建设“不同目的下的最优 Agent 效率”策略平台、跨模式效率账本、pair/wish/learn 模式顾问或稳定流程固化引擎；这些是 `dsh-workflow-bundle` 草案的方向，尚未实现，不由本项目代做。
 - 不把 DSH 原生 `ctx.workflowEngine`、workflow 脚本、jobs/skills 自动化变成自有运行时；如需协作，只通过公开 seam。
 - 不进入 R2 跨运行学习、通用多 Agent 控制台、对等蜂群、写委托/审批自动化、自动美元熔断或 R3 自治扩张。
-- 不复制领域助手能力（如 HarmonyOS/DevEco 领域工具链）；`pack-harmonyos` 当前只是历史占位元数据，是否保留待与 `dsh-harmony-assistant` 边界确认。
+- 不复制领域助手能力（如 HarmonyOS/DevEco 领域工具链）；`pack-harmonyos` 已明确归档为占位元数据（无工具/技能/检查/UI，不进入发布能力），领域实现归独立 `dsh-harmony-assistant`；是否删除该占位包另定。
 - 不在没有真实任务/需求证据前，把“更多 Agent/更多编排/更复杂路由器”当作成果。
 
 ## 成功标准与止损

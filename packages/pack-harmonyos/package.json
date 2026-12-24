@@ -1,7 +1,7 @@
 {
   "name": "dsh-pack-harmonyos",
   "version": "0.2.0-alpha.2",
-  "description": "Planned HarmonyOS capability pack for DSH Agents.",
+  "description": "Archived placeholder metadata for a deferred HarmonyOS capability pack (no runtime features).",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

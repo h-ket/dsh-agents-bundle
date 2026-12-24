@@ -36,3 +36,8 @@
 - `node scripts/stage-local-bundle.mjs`：exit 0；staged `dsh-runtime-acp` 无直接 `zod`，依赖闭包校验通过；本地安装包已更新到 `dist/local/dsh-agents-bundle`（版本仍为 `0.2.0-alpha.1`）。
 - `node scripts/project-metadata.mjs`：12 manifests、version `0.2.0-alpha.1`、DSH `0.3.0-rc.4`、28 条 release-age 例外通过。
 - 未运行远端 CI，未运行真实模型 smoke，未修改已发布 tag 或版本号；P1 与 Q2 的真实宿主隔离/权限证明仍未完成。
+
+## 2026-12-24 补验记录
+
+- 后续在当前工作区使用 DevEco 自带 corepack 调用的 pnpm 11.28.5（`COREPACK_HOME=.tmp/corepack`）在本地 Windows 实跑：`pnpm install --frozen-lockfile` exit 0（lockfile 与 supply-chain policy 通过）、`pnpm run verify` exit 0（169/169）、`pnpm run smoke:capabilities` exit 0、`pnpm run stage:local` exit 0。
+- 这补齐了“本机未用 pnpm 实跑”的缺口，但**仍未执行远端 GitHub Actions 的 Ubuntu/Windows job**，且未改变此前“未运行真实 GUI/模型 smoke”的范围；远端结果仍须由实际 CI 确认。
