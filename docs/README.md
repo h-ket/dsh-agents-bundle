@@ -18,6 +18,7 @@
 10. [alpha.2 / R1 验收清单](acceptance-checklist-alpha.md) — 当前版本自动化/Windows 门禁、默认关闭与可逆性、外部 ACP 权限前提显式确认、工具/预设清单、快照/校验/预算/trace 检查与人工隔离 smoke 步骤。
 11. [八审 P0 处置记录](execution-record-review-p0.md) — metadata 单一真源、依赖闭包校验、外部 ACP 显式确认、验收清单与 Windows CI 变更及未验证项。
 12. [下一版本方案：alpha.3 主线接入可靠性与工程收尾](next-version-plan-alpha3.md) — 真实 DSH 接入验收、CI/frozen-lockfile 门禁、README/错误本地化、R1 冻结与发布退出条件；效率策略与度量归独立 `dsh-workflow-bundle` 草案。
+13. [alpha.3 Host 级隔离验收记录（部分）](execution-record-alpha3-host-acceptance.md) — DSH rc.5 Windows CLI 在隔离 profile 安装 staged bundle、组合配置、Web Host 启动/首页清单子集；明确未验证的真实 GUI/ACP/CI 与凭据清理注意事项。
 
 规范优先级：**方向 > 路线图/设计 > 历史文档**。代码和测试说明“现在实现了什么”；新方向文档说明“接下来为什么做、先做什么、何时不做”。二者不得混写。
 

@@ -55,7 +55,7 @@ node scripts/project-metadata.mjs  # 当前版本/engines 一致性
 node scripts/stage-local-bundle.mjs [--split]
 ```
 
-截至 2026-12-24 本机 Windows 基线：通过 corepack 管理的 pnpm 11.28.5 实跑 `pnpm install --frozen-lockfile`、`pnpm run verify`（**169/169**）、`pnpm run smoke:capabilities`、`pnpm run stage:local` 均退出 0。远端 GitHub Actions（Ubuntu/Windows）与真实 DSH 桌面 GUI 验收尚未执行，不能以本机结果冒充。
+截至 2026-12-24 本机 Windows 基线：通过 corepack 管理的 pnpm 11.28.5 实跑 `pnpm install --frozen-lockfile`、`pnpm run verify`（**169/169**）、`pnpm run smoke:capabilities`、`pnpm run stage:local` 均退出 0。另在隔离 `DSH_HOME` 用已安装 DSH rc.5 CLI 完成 staged bundle 安装、配置组合与 Web Host 启动/首页清单子集验收（见 [Host 级记录](docs/execution-record-alpha3-host-acceptance.md)）；真实 DSH 桌面 GUI、ACP 端到端与远端 GitHub Actions（Ubuntu/Windows）尚未执行，不能以本机/Host 子集结果冒充。
 
 ## 本地安装到 DSH
 
@@ -73,7 +73,7 @@ node scripts/stage-local-bundle.mjs
 - **只读，不写不审批**：不实现文件写入、shell/命令执行、Goal 修改、审批自动化、自动美元熔断、自动演练/学习或通用多 Agent 控制台。
 - **外部 ACP 权限是部署前提**：插件无法检查或强制外部 provider 的原生权限模式；必须由部署方配置为 `reject` 并使用一次性只读快照。外部执行器前还需显式确认 `acknowledgeExternalPermissionPrerequisite: true`；该确认是声明，不是安全证明。快照指纹不证明范围外/网络/命令副作用不存在，也不消除单文件 TOCTOU。
 - **R1 没有证明净收益**：加固后合成 paired smoke 中 routed 与固定单 Agent 基线同为 11 TP/0 FN，但 routed 多 3 FP、更慢且可计量 token 更多；外部 ACP token 未知。全部路由为默认关闭的实验 pilot，不进入 R2/R3。
-- **主线质量债**：远端 CI/真实 GUI 验收、真实接入记录、剩余 Host 细分错误/多语言文案仍在 alpha.3 收尾；本地 pnpm 门禁、README 历史分层、用户可见错误/标签本地化与 `pack-harmonyos` 归档占位已完成，不宣称生产可用或稳定版。
+- **主线质量债**：远端 CI/真实桌面 GUI 与 ACP 端到端验收、剩余 Host 细分错误/多语言文案仍在 alpha.3 收尾；本地 pnpm 门禁、隔离 Host 安装/启动子集、README 历史分层、用户可见错误/标签本地化与 `pack-harmonyos` 归档占位已完成，不宣称生产可用或稳定版。
 
 ## 文档与历史
 
