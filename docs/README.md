@@ -17,14 +17,14 @@
 9. [执行记录：R1 第二迭代（加固后真实 smoke 与评测接线）](execution-record-r1-iteration2.md) — 隔离重跑三条合成 smoke、严格输出负路径、时间戳修复、脱敏证据与仍缺的 baseline/留出/成本。
 10. [alpha.2 / R1 验收清单](acceptance-checklist-alpha.md) — 当前版本自动化/Windows 门禁、默认关闭与可逆性、外部 ACP 权限前提显式确认、工具/预设清单、快照/校验/预算/trace 检查与人工隔离 smoke 步骤。
 11. [八审 P0 处置记录](execution-record-review-p0.md) — metadata 单一真源、依赖闭包校验、外部 ACP 显式确认、验收清单与 Windows CI 变更及未验证项。
-12. [下一版本方案：alpha.3 收敛、公平对照与收尾](next-version-plan-alpha3.md) — 冻结新增路由、降级为 `r1-lab-2`、匹配工具面的固定基线与独立留出、P1/CI 收尾及停止条件。
+12. [下一版本方案：alpha.3 主线接入可靠性与工程收尾](next-version-plan-alpha3.md) — 真实 DSH 接入验收、CI/frozen-lockfile 门禁、README/错误本地化、R1 冻结与发布退出条件；效率策略与度量归独立 `dsh-workflow-bundle` 草案。
 
 规范优先级：**方向 > 路线图/设计 > 历史文档**。代码和测试说明“现在实现了什么”；新方向文档说明“接下来为什么做、先做什么、何时不做”。二者不得混写。
 
 ## 历史方向与实现基线
 
 - [受管委托运行时设计](design/governed-delegation.md)：原 2026-12-19 方向的技术展开。2026-12-22 起保留为受托执行者（任务契约、隔离、审批、证据、恢复）的子设计参考，不再是总方向；其中未验证内容不代表已实现。
-- [README](../README.md)：安装、运行与 v0.1.x 历史说明；顶部标明了当前方向状态。
+- [当前 README](../README.md)：方向 v0.2、包结构、安装验证与边界；[README 历史全文归档](history/README-alpha3-pre-slim.md) 保留 v0.1.x 详细历史、旧体验与 ACP 探测记录。
 - [产品理念与设计原则](product-principles.md)、[架构记录](architecture.md)、[v0.2 原生接入 ADR](design/v0.2-native-integration.md)：历史设计与架构证据，旧扩展优先级不再承诺。
 - [v0.1.7 验收清单](acceptance-checklist.md)、v0.1.4–v0.1.7 执行记录、[多模型审查报告](multi-model-review.md)：基线验收与历史留档，不追改。
 - [CHANGELOG](../CHANGELOG.md)：记录当前 `0.2.0-alpha.2` 实验性开发检查点（本地版本、尚无新 tag/未推送）与历史 `0.2.0-alpha.1` 实验预发布（已打 annotated tag）条目。
